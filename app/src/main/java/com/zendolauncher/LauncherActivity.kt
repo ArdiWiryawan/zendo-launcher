@@ -7,16 +7,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zendolauncher.core.FrictionEngine
 import com.zendolauncher.data.SettingsStore
 import com.zendolauncher.data.ThemeMode
 import com.zendolauncher.ui.AppListScreen
@@ -31,10 +38,12 @@ import com.zendolauncher.ui.MindfulGateOverlay
 import com.zendolauncher.ui.OnboardingScreen
 import com.zendolauncher.ui.Screen
 import com.zendolauncher.ui.SettingsScreen
+import com.zendolauncher.ui.ShieldScreen
 import com.zendolauncher.ui.TaskEditorScreen
 import com.zendolauncher.ui.UsageScreen
 import com.zendolauncher.ui.theme.LauncherColors
 import com.zendolauncher.ui.theme.LauncherTheme
+import kotlinx.coroutines.delay
 
 /**
  * The home screen. singleTask + stateNotNeeded + clearTaskOnLaunch in the manifest
@@ -59,7 +68,18 @@ class LauncherActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             val state by viewModel.state.collectAsStateWithLifecycle()
-            LauncherTheme(mode = state.settings.theme) {
+            LaunchedEffect(state.focusLockActive, state.pactState) {
+                while (state.focusLockActive || state.pactState is com.zendolauncher.core.PactState.CoolingOff ||
+                    state.pactState is com.zendolauncher.core.PactState.Unlocked
+                ) {
+                    delay(1_000L)
+                    viewModel.tickShieldClock()
+                }
+            }
+            LauncherTheme(
+                mode = state.settings.theme,
+                nightShieldActive = state.nightShieldActive || state.focusLockActive,
+            ) {
                 SystemBarIcons()
                 LauncherRoot(viewModel, state)
             }
@@ -120,7 +140,8 @@ private fun LauncherRoot(viewModel: LauncherViewModel, state: com.zendolauncher.
         viewModel.goHome()
     }
     BackHandler(
-        enabled = state.screen == Screen.CALENDAR || state.screen == Screen.HISTORY || state.screen == Screen.USAGE,
+        enabled = state.screen == Screen.CALENDAR || state.screen == Screen.HISTORY ||
+            state.screen == Screen.USAGE || state.screen == Screen.SHIELD,
     ) {
         viewModel.goHome()
     }
@@ -169,30 +190,52 @@ private fun LauncherRoot(viewModel: LauncherViewModel, state: com.zendolauncher.
             .fillMaxSize()
             .background(LauncherColors.current.background),
     ) {
-        when (state.screen) {
-            Screen.ONBOARDING -> OnboardingScreen(viewModel, state)
-            Screen.HOME -> HomeScreen(viewModel, state)
-            Screen.APPS -> AppListScreen(viewModel, state)
-            Screen.SETTINGS -> SettingsScreen(viewModel, state)
-            Screen.CALENDAR -> CalendarScreen(viewModel, state)
-            Screen.HISTORY -> HistoryScreen(viewModel, state)
-            Screen.USAGE -> UsageScreen(viewModel, state)
-            Screen.HIGHLIGHT_EDITOR -> HighlightEditorScreen(viewModel, state)
-            Screen.TASK_EDITOR -> TaskEditorScreen(viewModel, state)
+        val transitionMs = if (state.settings.reduceMotion) 0 else 180
+        AnimatedContent(
+            targetState = state.screen,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(transitionMs)) togetherWith
+                    fadeOut(animationSpec = tween(transitionMs))
+            },
+            label = "screenTransition",
+        ) { targetScreen ->
+            when (targetScreen) {
+                Screen.ONBOARDING -> OnboardingScreen(viewModel, state)
+                Screen.HOME -> HomeScreen(viewModel, state)
+                Screen.APPS -> AppListScreen(viewModel, state)
+                Screen.SETTINGS -> SettingsScreen(viewModel, state)
+                Screen.SHIELD -> ShieldScreen(viewModel, state)
+                Screen.CALENDAR -> CalendarScreen(viewModel, state)
+                Screen.HISTORY -> HistoryScreen(viewModel, state)
+                Screen.USAGE -> UsageScreen(viewModel, state)
+                Screen.HIGHLIGHT_EDITOR -> HighlightEditorScreen(viewModel, state)
+                Screen.TASK_EDITOR -> TaskEditorScreen(viewModel, state)
+            }
         }
         // Launcher-level pre-launch only: the Mindful Gate interposes here, over whichever
         // list the tap came from, and Home underneath is untouched.
-        state.pendingPause?.let {
+        state.pendingPause?.let { target ->
+            val attempts = state.urgeStats.attemptsFor(target.key)
+            val plan = state.pendingFrictionPlan ?: FrictionEngine.compute(
+                profile = state.settings.shieldProfile,
+                baseDelaySeconds = state.settings.pauseDelaySeconds,
+                attemptsToday = attempts,
+                nightShieldActive = state.nightShieldActive,
+                focusLockActive = state.focusLockActive,
+            )
             MindfulGateOverlay(
-                label = it.label,
+                label = target.label,
                 settings = state.settings,
-                usageSummary = state.dailyUsage.byPackage[it.packageName],
+                frictionPlan = plan,
+                attemptsToday = attempts,
+                urgesResistedToday = state.urgeStats.urgesResistedToday,
+                nightShieldActive = state.nightShieldActive || state.focusLockActive,
+                usageSummary = state.dailyUsage.byPackage[target.packageName],
                 usageAccess = state.usageAccess,
                 hasNotificationPermission = state.hasNotificationPermission,
                 customWallpaperBitmap = state.customWallpaperBitmap,
                 onConfirm = { mins, intention -> viewModel.confirmPause(mins, intention) },
-                onCancel = { viewModel.cancelPause() },
-                onOpenCalendar = { viewModel.openCalendar() },
+                onCancel = { viewModel.cancelPause(resisted = true) },
                 onOpenUsage = { viewModel.openUsage() },
             )
         }

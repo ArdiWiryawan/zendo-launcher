@@ -1,12 +1,22 @@
 package com.zendolauncher.ui
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -20,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -30,8 +41,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -44,6 +59,86 @@ import com.zendolauncher.model.LaunchTarget
 import com.zendolauncher.ui.theme.LauncherColors
 import com.zendolauncher.ui.theme.LauncherSpace
 import com.zendolauncher.ui.theme.LauncherType
+
+/**
+ * Tactile haptic cues harmonized with physical interaction moments.
+ * Uses Android platform constants with safe fallbacks for older API levels.
+ */
+object HapticCue {
+    fun performTick(view: View) {
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    fun performConfirm(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.KEYBOARD_TAP
+        }
+        view.performHapticFeedback(code)
+    }
+
+    fun performHeavy(view: View) {
+        val code = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.REJECT
+        } else {
+            HapticFeedbackConstants.LONG_PRESS
+        }
+        view.performHapticFeedback(code)
+    }
+}
+
+/**
+ * Machined double-bezel container reserved sparingly for primary Sanctuary surfaces
+ * (Shield status, Quarantine Vault toggle, Private DNS guide).
+ */
+@Composable
+fun DoubleBezelCard(
+    modifier: Modifier = Modifier,
+    accentBorder: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = LauncherColors.current
+    val outerShape = RoundedCornerShape(20.dp)
+    val innerShape = RoundedCornerShape(16.dp)
+    val borderColor = if (accentBorder) palette.accent.copy(alpha = 0.55f) else palette.separator
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(outerShape)
+            .border(LauncherSpace.hairline, borderColor, outerShape)
+            .background(palette.background.copy(alpha = 0.5f))
+            .padding(4.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(innerShape)
+                .background(palette.surfaceElevated)
+                .padding(LauncherSpace.md),
+            content = content,
+        )
+    }
+}
+
+/**
+ * Critically-damped spring press compression (Apple-style immediate response on pointer-down).
+ */
+fun Modifier.tactilePress(
+    interactionSource: MutableInteractionSource,
+    reduceMotion: Boolean = false,
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 0.985f else 1f,
+        animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium),
+        label = "tactilePress",
+    )
+    graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
 
 @Composable
 fun Hairline(modifier: Modifier = Modifier) {
@@ -123,10 +218,15 @@ fun AppRow(
     onMoveDown: (() -> Unit)? = null,
     menuAlignment: Alignment.Horizontal = if (centered) Alignment.CenterHorizontally else Alignment.End,
     longPressMenu: Boolean = true,
+    shieldTag: String? = null,
+    dimmed: Boolean = false,
 ) {
     val palette = LauncherColors.current
+    val view = LocalView.current
+    val interactionSource = remember { MutableInteractionSource() }
     var menuOpen by remember { mutableStateOf(false) }
     val displayLabel = if (lowercaseLabel) target.label.lowercase() else target.label
+    val rowAlpha = if (dimmed) 0.58f else 1f
 
     Box(modifier.fillMaxWidth()) {
         Row(
@@ -134,9 +234,18 @@ fun AppRow(
             horizontalArrangement = if (centered) Arrangement.Center else Arrangement.Start,
             modifier = Modifier
                 .fillMaxWidth()
+                .tactilePress(interactionSource)
                 .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = if (longPressMenu) ({ menuOpen = true }) else null,
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = {
+                        HapticCue.performTick(view)
+                        onClick()
+                    },
+                    onLongClick = if (longPressMenu) ({
+                        HapticCue.performTick(view)
+                        menuOpen = true
+                    }) else null,
                     onLongClickLabel = if (longPressMenu) {
                         if (isFavourite) "App options" else "Add to Home"
                     } else {
@@ -148,6 +257,7 @@ fun AppRow(
                     stateDescription = if (isFavourite) "On Home" else "Not on Home"
                 }
                 .defaultMinSize(minHeight = LauncherSpace.touchTarget)
+                .alpha(rowAlpha)
                 .padding(vertical = LauncherSpace.sm),
         ) {
             if (centered) {
@@ -167,6 +277,13 @@ fun AppRow(
                             color = palette.secondary,
                         )
                     }
+                    shieldTag?.let {
+                        Text(
+                            text = it,
+                            style = LauncherType.secondary,
+                            color = palette.accent,
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -175,6 +292,14 @@ fun AppRow(
                     color = palette.primary,
                     modifier = Modifier.weight(1f),
                 )
+                shieldTag?.let {
+                    Spacer(Modifier.width(LauncherSpace.sm))
+                    Text(
+                        text = it,
+                        style = LauncherType.secondary,
+                        color = palette.accent,
+                    )
+                }
                 usageWhisper?.let {
                     Spacer(Modifier.width(LauncherSpace.sm))
                     Text(

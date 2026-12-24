@@ -74,4 +74,67 @@ class UsageStatsTest {
             UsageCalculator.formatCompactMirror(AppUsageSummary("com.ig", 38 * 60_000L, 9)),
         )
     }
+
+    @Test
+    fun `keeps multi-activity session open across internal pauses and counts as single launch`() {
+        val events = listOf(
+            RawUsageEvent("com.ig", UsageEventType.FOREGROUND, midnight + 10_000L, className = ".MainActivity"),
+            RawUsageEvent("com.ig", UsageEventType.FOREGROUND, midnight + 70_000L, className = ".ReelsActivity"),
+            RawUsageEvent("com.ig", UsageEventType.BACKGROUND, midnight + 71_000L, className = ".MainActivity"),
+            RawUsageEvent("com.ig", UsageEventType.BACKGROUND, midnight + 1_810_000L, className = ".ReelsActivity"),
+        )
+
+        val snapshot = UsageCalculator.aggregate(events, midnight, midnight + 2_000_000L)
+        val ig = snapshot.byPackage.getValue("com.ig")
+        assertEquals(1_800_000L, ig.foregroundMillis)
+        assertEquals(1_800_000L, snapshot.totalForegroundMillis)
+        assertEquals(1, ig.launchCount)
+        assertEquals(1, snapshot.totalLaunches)
+    }
+
+    @Test
+    fun `screen off closes active foreground session without waiting for background event`() {
+        val events = listOf(
+            RawUsageEvent("com.ig", UsageEventType.FOREGROUND, midnight + 10_000L, className = ".MainActivity"),
+            RawUsageEvent("", UsageEventType.SCREEN_OFF, midnight + 130_000L),
+        )
+
+        val snapshot = UsageCalculator.aggregate(events, midnight, midnight + 600_000L)
+        val ig = snapshot.byPackage.getValue("com.ig")
+        assertEquals(120_000L, ig.foregroundMillis)
+        assertEquals(1, ig.launchCount)
+    }
+
+    @Test
+    fun `mergeWithSystemTotals adopts OS totals when event duration is lower or missing`() {
+        val eventSnapshot = DailyUsageSnapshot(
+            totalForegroundMillis = 15 * 60_000L,
+            totalLaunches = 5,
+            byPackage = mapOf(
+                "com.ig" to AppUsageSummary("com.ig", 5 * 60_000L, 3),
+                "com.yt" to AppUsageSummary("com.yt", 10 * 60_000L, 2),
+            ),
+        )
+        val systemTotals = mapOf(
+            "com.ig" to 25 * 60_000L,
+            "com.yt" to 4 * 60_000L,
+            "com.tiktok" to 15 * 60_000L,
+            "com.zendolauncher" to 8 * 60_000L,
+        )
+
+        val merged = UsageCalculator.mergeWithSystemTotals(
+            eventSnapshot = eventSnapshot,
+            systemForegroundMillis = systemTotals,
+            excludedPackages = setOf("com.zendolauncher"),
+        )
+
+        assertEquals(50 * 60_000L, merged.totalForegroundMillis)
+        assertEquals(6, merged.totalLaunches)
+        assertEquals(25 * 60_000L, merged.byPackage.getValue("com.ig").foregroundMillis)
+        assertEquals(3, merged.byPackage.getValue("com.ig").launchCount)
+        assertEquals(10 * 60_000L, merged.byPackage.getValue("com.yt").foregroundMillis)
+        assertEquals(15 * 60_000L, merged.byPackage.getValue("com.tiktok").foregroundMillis)
+        assertEquals(1, merged.byPackage.getValue("com.tiktok").launchCount)
+        assertTrue("com.zendolauncher" !in merged.byPackage)
+    }
 }

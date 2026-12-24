@@ -62,6 +62,7 @@ fun HomeBackdrop(
     blurPhoto: Boolean,
     customBitmap: Bitmap?,
     modifier: Modifier = Modifier,
+    nightShieldActive: Boolean = false,
 ) {
     val palette = LauncherColors.current
     val hasPhoto = useCustomPhoto && customBitmap != null
@@ -127,6 +128,13 @@ fun HomeBackdrop(
                     drawRect(palette.background.copy(alpha = scrimAlpha))
                 }
             }
+        }
+        if (nightShieldActive) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF0A0A0B).copy(alpha = 0.45f)),
+            )
         }
     }
 }

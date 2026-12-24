@@ -23,34 +23,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zendolauncher.BuildConfig
-import com.zendolauncher.core.MindfulGate
 import com.zendolauncher.core.SocialAppDefaults
 import com.zendolauncher.data.HomeAlignment
 import com.zendolauncher.data.LabelCase
 import com.zendolauncher.data.LauncherSettings
-import com.zendolauncher.data.SettingsStore
 import com.zendolauncher.data.ThemeMode
 import com.zendolauncher.platform.UsageRepository
 import com.zendolauncher.ui.theme.BackdropStyle
@@ -58,7 +46,6 @@ import com.zendolauncher.ui.theme.HomeBackdrop
 import com.zendolauncher.ui.theme.LauncherColors
 import com.zendolauncher.ui.theme.LauncherSpace
 import com.zendolauncher.ui.theme.LauncherType
-import com.zendolauncher.ui.theme.ScrimStrength
 import com.zendolauncher.ui.theme.label
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -69,12 +56,6 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
 
     val labels = remember(state.allApps) { state.allApps.associate { it.key to it.label } }
 
-    val backupLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument(),
-    ) { uri -> uri?.let { viewModel.beginBackupImport(it) } }
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json"),
-    ) { uri -> uri?.let { viewModel.exportBackupTo(it) } }
     val photoPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri -> uri?.let { viewModel.importWallpaperPhoto(it) } }
@@ -106,6 +87,7 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
             WallpaperPreviewCard(
                 settings = state.settings,
                 customBitmap = state.customWallpaperBitmap,
+                nightShieldActive = state.nightShieldActive || state.focusLockActive,
             )
             Spacer(Modifier.height(LauncherSpace.md))
 
@@ -144,33 +126,14 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
                     QuietAction("Remove photo") { viewModel.clearWallpaperPhoto() }
                 }
             }
-            if (state.customWallpaperBitmap != null) {
+            if (state.customWallpaperBitmap != null && state.settings.useCustomPhoto) {
                 Spacer(Modifier.height(LauncherSpace.sm))
                 ToggleRow(
-                    label = "Use custom photo",
-                    checked = state.settings.useCustomPhoto,
-                    onCheckedChange = { viewModel.setUseCustomPhoto(it) },
+                    label = "Soft blur on photo",
+                    checked = state.settings.backdropBlur,
+                    onCheckedChange = { viewModel.setBackdropBlur(it) },
                 )
-                if (state.settings.useCustomPhoto) {
-                    Spacer(Modifier.height(LauncherSpace.sm))
-                    ToggleRow(
-                        label = "Soft blur on photo",
-                        checked = state.settings.backdropBlur,
-                        onCheckedChange = { viewModel.setBackdropBlur(it) },
-                    )
-                }
             }
-            Spacer(Modifier.height(LauncherSpace.md))
-            ChoiceRow(
-                label = "Wallpaper scrim",
-                options = listOf(
-                    ScrimStrength.SUBTLE to ScrimStrength.SUBTLE.label(),
-                    ScrimStrength.BALANCED to ScrimStrength.BALANCED.label(),
-                    ScrimStrength.DEEP to ScrimStrength.DEEP.label(),
-                ),
-                selected = state.settings.scrimStrength,
-                onSelect = { viewModel.setScrimStrength(it) },
-            )
             Spacer(Modifier.height(LauncherSpace.md))
             ChoiceRow(
                 label = "Home alignment",
@@ -191,25 +154,11 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
                 selected = state.settings.labelCase,
                 onSelect = { viewModel.setLabelCase(it) },
             )
-            Spacer(Modifier.height(LauncherSpace.md))
-            ToggleRow(
-                label = "Reduce transitions",
-                checked = state.settings.reduceMotion,
-                onCheckedChange = { viewModel.setReduceMotion(it) },
-            )
-            Spacer(Modifier.height(LauncherSpace.xs))
-            SecondaryText("Page jumps stop animating. Swipes still follow your finger.")
 
-            // ---- Glance & Usage ------------------------------------------------------
+            // ---- Screen Usage --------------------------------------------------------
 
             Spacer(Modifier.height(LauncherSpace.xl))
-            SectionHeading("Glance & Usage")
-            Spacer(Modifier.height(LauncherSpace.sm))
-            ToggleRow(
-                label = "Calendar glance on Home",
-                checked = state.settings.showCalendarGlance,
-                onCheckedChange = { viewModel.setShowCalendarGlance(it) },
-            )
+            SectionHeading("Screen Usage")
             Spacer(Modifier.height(LauncherSpace.sm))
             ToggleRow(
                 label = "Screen usage whispers",
@@ -233,13 +182,53 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
                 QuietAction("Open screen usage") { viewModel.openUsage() }
                 if (!state.usageAccess) {
                     QuietAction("Grant usage access") {
-                        runCatching { context.startActivity(UsageRepository(context).settingsIntent()) }
+                        UsageRepository(context).openUsageAccessSettings()
                     }
                     QuietAction("Open App Info") {
                         openAppDetailsSettings(context)
                     }
                 }
             }
+
+            // ---- Mindful Gate --------------------------------------------------------
+
+            Spacer(Modifier.height(LauncherSpace.xl))
+            SectionHeading("Mindful Gate")
+            Spacer(Modifier.height(LauncherSpace.sm))
+            ToggleRow(
+                label = "Pause before opening",
+                checked = state.settings.pauseEnabled,
+                onCheckedChange = { viewModel.setPauseEnabled(it) },
+            )
+            Spacer(Modifier.height(LauncherSpace.xs))
+            SecondaryText(
+                "Pauses with an active hold-to-breathe delay, asks your intention, and escalates on repeat checks.",
+            )
+            Spacer(Modifier.height(LauncherSpace.sm))
+            QuietAction("Open Shield hub") { viewModel.openShield() }
+            Spacer(Modifier.height(LauncherSpace.md))
+            val gatedCandidates = remember(state.allApps, state.settings.distract) {
+                state.allApps
+                    .filter { !it.isShortcut && (SocialAppDefaults.isSocialTarget(it) || it.key in state.settings.distract) }
+                    .sortedWith(
+                        compareByDescending<com.zendolauncher.model.LaunchTarget> { it.key in state.settings.distract }
+                            .thenBy { it.label.lowercase() },
+                    )
+            }
+            if (gatedCandidates.isEmpty()) {
+                EmptyNote("No doomscrolling apps detected yet.")
+            } else {
+                gatedCandidates.forEachIndexed { index, target ->
+                    if (index > 0) Hairline()
+                    ToggleRow(
+                        label = target.label,
+                        checked = target.key in state.settings.distract,
+                        onCheckedChange = { viewModel.toggleDistract(target.key) },
+                    )
+                }
+            }
+            Spacer(Modifier.height(LauncherSpace.xs))
+            SecondaryText("Long-press any app on Home or in All apps to gate or ungate it.")
 
             // ---- Apps ----------------------------------------------------------------
 
@@ -270,117 +259,6 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
                     }
                 }
             }
-
-            // ---- Calendar ------------------------------------------------------------
-
-            Spacer(Modifier.height(LauncherSpace.xl))
-            SectionHeading("Calendar")
-            Spacer(Modifier.height(LauncherSpace.sm))
-            SecondaryText(
-                if (!state.calendarPermission) {
-                    "Google Calendar access is off. Zendo Launcher reads synced Google Calendar " +
-                        "events via Android's local provider only — offline, read-only."
-                } else if (state.calendars.isEmpty()) {
-                    "Access is granted, but no synced Google Calendar was found yet. " +
-                        "Open Calendar to check account sync."
-                } else if (state.settings.shownCalendarIds.isEmpty()) {
-                    "Access is granted, but no Google calendars are chosen yet."
-                } else {
-                    "Reading ${state.settings.shownCalendarIds.size} of ${state.calendars.size} calendars, " +
-                        "via local Google Calendar sync."
-                },
-            )
-            Spacer(Modifier.height(LauncherSpace.sm))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(LauncherSpace.lg),
-                verticalArrangement = Arrangement.spacedBy(LauncherSpace.xs),
-            ) {
-                if (!state.calendarPermission) {
-                    CalendarAccessAction(viewModel, state.settings.calendarAsked)
-                } else if (state.settings.shownCalendarIds.isEmpty() && state.calendars.any { it.isGoogle }) {
-                    QuietAction("Use Google Calendars") { viewModel.selectGoogleCalendars() }
-                }
-                QuietAction("Open calendar") { viewModel.openCalendar() }
-            }
-
-            // ---- Data ----------------------------------------------------------------
-
-            Spacer(Modifier.height(LauncherSpace.xl))
-            SectionHeading("Data")
-            Spacer(Modifier.height(LauncherSpace.sm))
-            SecondaryText(
-                "Everything stays on this device. A backup is one file you choose, holding " +
-                    "your preferences, action, highlights, tasks and day records.",
-            )
-            Spacer(Modifier.height(LauncherSpace.sm))
-            QuietAction("Save a backup") { exportLauncher.launch("zendo-launcher-backup.json") }
-            QuietAction("Restore from backup") {
-                backupLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
-            }
-            QuietAction("Open history") { viewModel.openHistory() }
-            QuietAction("Clear history") { viewModel.requestClearHistory() }
-            state.dataMessage?.let { message ->
-                Spacer(Modifier.height(LauncherSpace.xs))
-                SecondaryText(message)
-                QuietAction("Dismiss", onClick = { viewModel.clearDataMessage() })
-            }
-
-            // ---- Mindful Gate --------------------------------------------------------
-
-            Spacer(Modifier.height(LauncherSpace.xl))
-            SectionHeading("Mindful Gate")
-            Spacer(Modifier.height(LauncherSpace.sm))
-            ToggleRow(
-                label = "Pause before opening",
-                checked = state.settings.pauseEnabled,
-                onCheckedChange = { viewModel.setPauseEnabled(it) },
-            )
-            Spacer(Modifier.height(LauncherSpace.xs))
-            SecondaryText(
-                "Social media apps are selected automatically on first run. Opening a gated app " +
-                    "pauses for a breath, asks why you're opening it, and offers a break.",
-            )
-            Spacer(Modifier.height(LauncherSpace.xs))
-            QuietAction("Select detected social apps") { viewModel.selectDetectedSocialApps() }
-            Spacer(Modifier.height(LauncherSpace.md))
-            ChoiceRow(
-                label = "Breath delay",
-                options = MindfulGate.DELAY_OPTIONS_SECONDS.map { it to if (it == 0) "Off" else "${it}s" },
-                selected = state.settings.pauseDelaySeconds,
-                onSelect = { viewModel.setPauseDelaySeconds(it) },
-            )
-            Spacer(Modifier.height(LauncherSpace.md))
-            ToggleRow(
-                label = "Session timebox reminder",
-                checked = state.settings.gateTimeboxEnabled,
-                onCheckedChange = { viewModel.setGateTimeboxEnabled(it) },
-            )
-            Spacer(Modifier.height(LauncherSpace.xs))
-            SecondaryText("Offer a 5m / 10m / 15m notification check-in when continuing.")
-            Spacer(Modifier.height(LauncherSpace.md))
-            PauseMessageField(viewModel, state.settings.pauseMessage)
-            Spacer(Modifier.height(LauncherSpace.md))
-            if (state.allApps.isEmpty()) {
-                EmptyNote("No apps listed yet.")
-            } else {
-                val sortedApps = remember(state.allApps, state.settings.distract) {
-                    state.allApps.sortedWith(
-                        compareByDescending<com.zendolauncher.model.LaunchTarget> { it.key in state.settings.distract }
-                            .thenByDescending { SocialAppDefaults.isSocialPackage(it.packageName) }
-                            .thenBy { it.label.lowercase() },
-                    )
-                }
-                sortedApps.forEachIndexed { index, target ->
-                    if (index > 0) Hairline()
-                    ToggleRow(
-                        label = target.label,
-                        checked = target.key in state.settings.distract,
-                        onCheckedChange = { viewModel.toggleDistract(target.key) },
-                    )
-                }
-            }
-            Spacer(Modifier.height(LauncherSpace.md))
-            AccessWindowSection(viewModel, state.settings)
 
             // ---- Home app ------------------------------------------------------------
 
@@ -416,18 +294,19 @@ fun SettingsScreen(viewModel: LauncherViewModel, state: UiState) {
 
 /**
  * Live preview inside Appearance Settings so users can immediately compare
- * Theme + Custom photo + Atmosphere (Window shadow / Washi linen / Morning mist) + Scrim.
+ * Theme + Custom photo + Atmosphere (Window shadow / Washi linen / Morning mist).
  */
 @Composable
 private fun WallpaperPreviewCard(
     settings: LauncherSettings,
     customBitmap: Bitmap?,
+    nightShieldActive: Boolean = false,
 ) {
     val palette = LauncherColors.current
     val centered = settings.homeAlignment == HomeAlignment.CENTER
     val lowercase = settings.labelCase == LabelCase.LOWERCASE
     val shape = RoundedCornerShape(16.dp)
-    val sampleApps = listOf("Instagram", "Calendar", "Notes").map {
+    val sampleApps = listOf("Phone", "Notes", "Calendar").map {
         if (lowercase) it.lowercase() else it
     }
 
@@ -444,6 +323,7 @@ private fun WallpaperPreviewCard(
             useCustomPhoto = settings.useCustomPhoto,
             blurPhoto = settings.backdropBlur,
             customBitmap = customBitmap,
+            nightShieldActive = nightShieldActive,
             modifier = Modifier.fillMaxSize(),
         )
         Column(
@@ -455,14 +335,8 @@ private fun WallpaperPreviewCard(
         ) {
             Text(
                 text = "09:41",
-                style = LauncherType.clock.copy(fontSize = 28.sp),
+                style = LauncherType.clock.copy(fontSize = 32.sp),
                 color = palette.primary,
-            )
-            Text(
-                text = "10:00 · Deep work (in 19m)",
-                style = LauncherType.secondary,
-                color = palette.secondary,
-                textAlign = if (centered) TextAlign.Center else TextAlign.Start,
             )
             Spacer(Modifier.height(LauncherSpace.sm))
             sampleApps.forEach { app ->
@@ -474,75 +348,6 @@ private fun WallpaperPreviewCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun AccessWindowSection(viewModel: LauncherViewModel, settings: LauncherSettings) {
-    Spacer(Modifier.height(LauncherSpace.md))
-    ToggleRow(
-        label = "Limit to a time window",
-        checked = settings.windowEnabled,
-        onCheckedChange = { viewModel.setWindowEnabled(it) },
-    )
-    Spacer(Modifier.height(LauncherSpace.xs))
-    SecondaryText(
-        "While this is on, a checked app opens straight through during the window below " +
-            "and takes the Mindful Gate for the rest of the day.",
-    )
-    Spacer(Modifier.height(LauncherSpace.sm))
-    StepperRow(
-        label = "Opens at",
-        valueText = AccessWindow.format(settings.windowStartMinute),
-        decreaseLabel = "Earlier",
-        increaseLabel = "Later",
-        onDecrease = { viewModel.setWindowStart(settings.windowStartMinute - WINDOW_STEP_MINUTES) },
-        onIncrease = { viewModel.setWindowStart(settings.windowStartMinute + WINDOW_STEP_MINUTES) },
-    )
-    StepperRow(
-        label = "Closes at",
-        valueText = AccessWindow.format(settings.windowEndMinute),
-        decreaseLabel = "Earlier",
-        increaseLabel = "Later",
-        onDecrease = { viewModel.setWindowEnd(settings.windowEndMinute - WINDOW_STEP_MINUTES) },
-        onIncrease = { viewModel.setWindowEnd(settings.windowEndMinute + WINDOW_STEP_MINUTES) },
-    )
-    Spacer(Modifier.height(LauncherSpace.xs))
-    SecondaryText(
-        "The time is read once when you tap an app here. Nothing runs in the background.",
-    )
-}
-
-private const val WINDOW_STEP_MINUTES = 30
-
-@Composable
-private fun PauseMessageField(viewModel: LauncherViewModel, current: String) {
-    val palette = LauncherColors.current
-    var draft by remember(current) { mutableStateOf(current) }
-    SecondaryText("Reminder note")
-    BasicTextField(
-        value = draft,
-        onValueChange = { draft = it },
-        singleLine = true,
-        textStyle = LauncherType.body.copy(color = palette.primary),
-        cursorBrush = SolidColor(palette.primary),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
-        keyboardActions = KeyboardActions(onDone = { viewModel.setPauseMessage(draft) }),
-        modifier = Modifier
-            .fillMaxWidth()
-            .semantics { contentDescription = "Pause reminder note" },
-        decorationBox = { inner ->
-            if (draft.isEmpty()) SecondaryText("Take a breath. Open it anyway?")
-            inner()
-        },
-    )
-    Spacer(Modifier.height(LauncherSpace.xs))
-    Row(horizontalArrangement = Arrangement.spacedBy(LauncherSpace.lg)) {
-        QuietAction("Save note", onClick = { viewModel.setPauseMessage(draft) })
-        QuietAction("Reset", onClick = {
-            draft = SettingsStore.DEFAULT_PAUSE_MESSAGE
-            viewModel.setPauseMessage("")
-        })
     }
 }
 

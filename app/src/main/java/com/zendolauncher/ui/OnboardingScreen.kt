@@ -62,9 +62,9 @@ fun OnboardingScreen(viewModel: LauncherViewModel, state: UiState) {
             )
             Spacer(Modifier.height(LauncherSpace.lg + LauncherSpace.xs))
 
-            Line("It replaces your Home screen with a calm space — just time, your Google Calendar glance, and the few apps you truly need.")
+            Line("It replaces your Home screen with a calm space — just time, screen time whispers, and the few apps you truly need.")
             Spacer(Modifier.height(LauncherSpace.lg - LauncherSpace.xs))
-            Line("Social media apps are automatically guarded by Mindful Gate (breath pause, intention prompt, and break option). Customize anytime in Settings.")
+            Line("Doomscrolling apps are automatically guarded by Mindful Gate (breath pause, intention prompt, and break option) to support intentional phone usage.")
             Spacer(Modifier.height(LauncherSpace.lg - LauncherSpace.xs))
             ChoiceRow(
                 label = "Pick your surface",

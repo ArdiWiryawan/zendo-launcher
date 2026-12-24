@@ -8,6 +8,7 @@ import com.zendolauncher.core.HomeLayoutCodec
 import com.zendolauncher.core.MindfulGate
 import com.zendolauncher.core.PageConfig
 import com.zendolauncher.core.PageType
+import com.zendolauncher.core.ShieldProfile
 import com.zendolauncher.ui.theme.BackdropStyle
 import com.zendolauncher.ui.theme.ScrimStrength
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,13 +82,24 @@ class SettingsStore(context: Context) {
             scrimStrength = prefs.getString(KEY_SCRIM_STRENGTH, null)
                 ?.let { name -> ScrimStrength.entries.firstOrNull { it.name == name } } ?: ScrimStrength.BALANCED,
             backdropBlur = prefs.getBoolean(KEY_BACKDROP_BLUR, false),
-            showCalendarGlance = prefs.getBoolean(KEY_SHOW_CALENDAR_GLANCE, true),
+            showCalendarGlance = prefs.getBoolean(KEY_SHOW_CALENDAR_GLANCE, false),
             showUsageOnHome = prefs.getBoolean(KEY_SHOW_USAGE_ON_HOME, true),
             pauseDelaySeconds = prefs.getInt(KEY_PAUSE_DELAY_SECONDS, MindfulGate.DEFAULT_DELAY_SECONDS)
                 .let { if (it in MindfulGate.DELAY_OPTIONS_SECONDS) it else MindfulGate.DEFAULT_DELAY_SECONDS },
             gateTimeboxEnabled = prefs.getBoolean(KEY_GATE_TIMEBOX_ENABLED, true),
             socialDefaultsSeeded = prefs.getBoolean(KEY_SOCIAL_DEFAULTS_SEEDED, false),
             calendarAutoSelected = prefs.getBoolean(KEY_CALENDAR_AUTO_SELECTED, false),
+            shieldProfile = prefs.getString(KEY_SHIELD_PROFILE, null)
+                ?.let { name -> ShieldProfile.entries.firstOrNull { it.name == name } } ?: ShieldProfile.CALM,
+            nightShieldEnabled = prefs.getBoolean(KEY_NIGHT_SHIELD_ENABLED, true),
+            nightShieldStartMinute = prefs.getInt(KEY_NIGHT_SHIELD_START, DEFAULT_NIGHT_START),
+            nightShieldEndMinute = prefs.getInt(KEY_NIGHT_SHIELD_END, DEFAULT_NIGHT_END),
+            ulyssesLockEnabled = prefs.getBoolean(KEY_ULYSSES_LOCK_ENABLED, false),
+            ulyssesUnlockRequestedAtMillis = prefs.getLong(KEY_ULYSSES_UNLOCK_REQUESTED_AT, 0L),
+            focusLockUntilMillis = prefs.getLong(KEY_FOCUS_LOCK_UNTIL, 0L),
+            vaultEnabled = prefs.getBoolean(KEY_VAULT_ENABLED, true),
+            nightShieldBrowsers = prefs.getBoolean(KEY_NIGHT_SHIELD_BROWSERS, true),
+            dailyAnchor = prefs.getString(KEY_DAILY_ANCHOR, "").orEmpty(),
         )
     }
 
@@ -124,6 +136,16 @@ class SettingsStore(context: Context) {
             putBoolean(KEY_GATE_TIMEBOX_ENABLED, next.gateTimeboxEnabled)
             putBoolean(KEY_SOCIAL_DEFAULTS_SEEDED, next.socialDefaultsSeeded)
             putBoolean(KEY_CALENDAR_AUTO_SELECTED, next.calendarAutoSelected)
+            putString(KEY_SHIELD_PROFILE, next.shieldProfile.name)
+            putBoolean(KEY_NIGHT_SHIELD_ENABLED, next.nightShieldEnabled)
+            putInt(KEY_NIGHT_SHIELD_START, next.nightShieldStartMinute)
+            putInt(KEY_NIGHT_SHIELD_END, next.nightShieldEndMinute)
+            putBoolean(KEY_ULYSSES_LOCK_ENABLED, next.ulyssesLockEnabled)
+            putLong(KEY_ULYSSES_UNLOCK_REQUESTED_AT, next.ulyssesUnlockRequestedAtMillis)
+            putLong(KEY_FOCUS_LOCK_UNTIL, next.focusLockUntilMillis)
+            putBoolean(KEY_VAULT_ENABLED, next.vaultEnabled)
+            putBoolean(KEY_NIGHT_SHIELD_BROWSERS, next.nightShieldBrowsers)
+            putString(KEY_DAILY_ANCHOR, next.dailyAnchor)
         }
         _settings.value = next
     }
@@ -297,8 +319,22 @@ class SettingsStore(context: Context) {
         private const val KEY_SHOW_USAGE_ON_HOME = "show_usage_on_home"
         private const val KEY_PAUSE_DELAY_SECONDS = "pause_delay_seconds"
         private const val KEY_GATE_TIMEBOX_ENABLED = "gate_timebox_enabled"
-        private const val KEY_SOCIAL_DEFAULTS_SEEDED = "social_defaults_seeded"
+        private const val KEY_SOCIAL_DEFAULTS_SEEDED = "social_defaults_seeded_v2"
         private const val KEY_CALENDAR_AUTO_SELECTED = "calendar_auto_selected"
+        private const val KEY_SHIELD_PROFILE = "shield_profile"
+        private const val KEY_NIGHT_SHIELD_ENABLED = "night_shield_enabled"
+        private const val KEY_NIGHT_SHIELD_START = "night_shield_start_minute"
+        private const val KEY_NIGHT_SHIELD_END = "night_shield_end_minute"
+        private const val KEY_ULYSSES_LOCK_ENABLED = "ulysses_lock_enabled"
+        private const val KEY_ULYSSES_UNLOCK_REQUESTED_AT = "ulysses_unlock_requested_at"
+        private const val KEY_FOCUS_LOCK_UNTIL = "focus_lock_until"
+        private const val KEY_VAULT_ENABLED = "vault_enabled"
+        private const val KEY_NIGHT_SHIELD_BROWSERS = "night_shield_browsers"
+        private const val KEY_DAILY_ANCHOR = "daily_anchor"
+
+        /** Default Night Shield quiet hours: 22:00–06:00. */
+        const val DEFAULT_NIGHT_START = 22 * 60
+        const val DEFAULT_NIGHT_END = 6 * 60
 
         /** Advisory, written beside the blob so a future change can tell old from malformed. */
         const val HOME_PAGES_VERSION = 1
@@ -376,10 +412,20 @@ data class LauncherSettings(
     val useCustomPhoto: Boolean = false,
     val scrimStrength: ScrimStrength = ScrimStrength.BALANCED,
     val backdropBlur: Boolean = false,
-    val showCalendarGlance: Boolean = true,
+    val showCalendarGlance: Boolean = false,
     val showUsageOnHome: Boolean = true,
     val pauseDelaySeconds: Int = MindfulGate.DEFAULT_DELAY_SECONDS,
     val gateTimeboxEnabled: Boolean = true,
     val socialDefaultsSeeded: Boolean = false,
     val calendarAutoSelected: Boolean = false,
+    val shieldProfile: ShieldProfile = ShieldProfile.CALM,
+    val nightShieldEnabled: Boolean = true,
+    val nightShieldStartMinute: Int = SettingsStore.DEFAULT_NIGHT_START,
+    val nightShieldEndMinute: Int = SettingsStore.DEFAULT_NIGHT_END,
+    val ulyssesLockEnabled: Boolean = false,
+    val ulyssesUnlockRequestedAtMillis: Long = 0L,
+    val focusLockUntilMillis: Long = 0L,
+    val vaultEnabled: Boolean = true,
+    val nightShieldBrowsers: Boolean = true,
+    val dailyAnchor: String = "",
 )

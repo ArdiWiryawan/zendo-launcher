@@ -21,7 +21,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.zendolauncher.BuildConfig
 import com.zendolauncher.LauncherActivity
+import com.zendolauncher.core.DailyUsageSnapshot
 import com.zendolauncher.core.PageType
+import com.zendolauncher.core.ShieldProfile
 import com.zendolauncher.data.HomeAlignment
 import com.zendolauncher.data.LabelCase
 import com.zendolauncher.data.LauncherSettings
@@ -78,11 +80,17 @@ class LauncherUiTest {
         viewModel.setLabelCase(LabelCase.LOWERCASE)
         viewModel.setBackdropStyle(BackdropStyle.MATTE)
         viewModel.setUseCustomPhoto(false)
-        viewModel.setShowCalendarGlance(true)
+        viewModel.setShowCalendarGlance(false)
+        viewModel.setShowUsageOnHome(true)
         viewModel.setPauseEnabled(false)
         viewModel.setReduceMotion(false)
         viewModel.setWindowEnabled(false)
         viewModel.setCalendarAsked(false)
+        viewModel.setNightShieldEnabled(false)
+        viewModel.setShieldProfile(ShieldProfile.CALM)
+        viewModel.setUlyssesLockEnabled(false)
+        viewModel.setDailyAnchor("")
+        viewModel.state.value.settings.distract.toList().forEach { viewModel.toggleDistract(it) }
 
         val pages = viewModel.state.value.settings.home.pages
         val keep = pages.firstOrNull { it.type == PageType.APPS } ?: pages.first()
@@ -130,18 +138,62 @@ class LauncherUiTest {
     // ---- Home: Quiet default & Calm Canvas -----------------------------------------
 
     @Test
-    fun home_defaultsToQuietHome_withClockCalendarGlanceAndNoPageDots() {
+    fun home_defaultsToQuietHome_withoutCalendar() {
         val settings = viewModel.state.value.settings
         assertEquals(HomeAlignment.CENTER, settings.homeAlignment)
         assertEquals(LabelCase.LOWERCASE, settings.labelCase)
+        assertFalse(settings.showCalendarGlance)
         assertTrue(LauncherSettings().pauseEnabled)
 
         rule.onAllNodes(textMatching(clockPattern)).assertCountEquals(1)
         rule.onAllNodes(textMatching(datePattern)).assertCountEquals(1)
-        rule.onNodeWithText("Tap to connect Google Calendar").assertIsDisplayed()
+        rule.onAllNodesWithText("Calendar").assertCountEquals(0)
+        rule.onAllNodesWithText("Tap to connect Google Calendar").assertCountEquals(0)
         rule.onNodeWithText("No apps on Home yet. Open All apps and pin the essentials.").assertIsDisplayed()
-        rule.onNodeWithText("Search apps").assertIsDisplayed()
+        rule.onNodeWithText("set one intention").assertIsDisplayed()
+        rule.onAllNodesWithText("Search apps").assertCountEquals(0)
+        rule.onNodeWithText("Shield").assertIsDisplayed()
+        rule.onNodeWithText("Usage").assertIsDisplayed()
         rule.onAllNodesWithText("Edit pages").assertCountEquals(0)
+    }
+
+    @Test
+    fun homeScreen_showsScreenTimeWhisper_forBothDisconnectedAndConnectedStates() {
+        rule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LauncherTheme(mode = ThemeMode.DARK) {
+                    HomeScreen(
+                        viewModel,
+                        viewModel.state.value.copy(
+                            usageAccess = false,
+                            dailyUsage = DailyUsageSnapshot.EMPTY,
+                        ),
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("screen time · tap to connect").assertIsDisplayed()
+
+        rule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LauncherTheme(mode = ThemeMode.DARK) {
+                    HomeScreen(
+                        viewModel,
+                        viewModel.state.value.copy(
+                            usageAccess = true,
+                            dailyUsage = DailyUsageSnapshot(
+                                totalForegroundMillis = 72 * 60_000L,
+                                totalLaunches = 4,
+                                byPackage = emptyMap(),
+                            ),
+                        ),
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("screen time · 1h 12m").assertIsDisplayed()
     }
 
     @Test
@@ -199,14 +251,59 @@ class LauncherUiTest {
     }
 
     @Test
-    fun searchPill_opensTheDrawer_andTheFocusAskIsConsumed() {
-        rule.onNodeWithText("Search apps").assertIsDisplayed()
-
-        rule.onNodeWithText("Search apps").performClick()
+    fun shieldDockAction_opensShieldHub_andHomeReturns() {
+        rule.onNodeWithText("Shield").performClick()
         rule.waitForIdle()
+        assertEquals(Screen.SHIELD, viewModel.state.value.screen)
+        rule.onNodeWithText("Dumb phone focus lock").assertIsDisplayed()
+        rule.onNodeWithText("Ulysses Pact").performScrollTo().assertIsDisplayed()
 
-        assertEquals(Screen.APPS, viewModel.state.value.screen)
-        assertFalse(viewModel.state.value.autoFocusSearch)
+        rule.onNodeWithText("Home").performClick()
+        rule.waitForIdle()
+        assertEquals(Screen.HOME, viewModel.state.value.screen)
+    }
+
+    @Test
+    fun dailyAnchor_displaysOnHome() {
+        viewModel.setDailyAnchor("finish deep work before noon")
+        rule.waitForIdle()
+        rule.onNodeWithText("finish deep work before noon").assertIsDisplayed()
+    }
+
+    @Test
+    fun strictMode_quarantineVault_hidesShieldedAppsUntilOpened() {
+        val sample = listOf(
+            LaunchTarget("com.example.notes", ".Main", "Notes"),
+            LaunchTarget("com.instagram.android", ".Main", "Instagram"),
+        )
+        rule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LauncherTheme(mode = ThemeMode.DARK) {
+                    AppListScreen(
+                        viewModel,
+                        UiState(
+                            screen = Screen.APPS,
+                            settings = LauncherSettings(
+                                shieldProfile = ShieldProfile.STRICT,
+                                vaultEnabled = true,
+                                distract = setOf("com.instagram.android/.Main"),
+                            ),
+                            results = sample,
+                            visibleApps = sample,
+                            allApps = sample,
+                        ),
+                    )
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithText("Notes").assertIsDisplayed()
+        rule.onNodeWithText("Quarantine Vault · 1 shielded").assertIsDisplayed()
+        rule.onAllNodesWithText("Instagram").assertCountEquals(0)
+
+        rule.onNodeWithText("Quarantine Vault · 1 shielded").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Instagram").assertExists()
     }
 
     @Test
@@ -215,10 +312,10 @@ class LauncherUiTest {
         rule.waitForIdle()
         rule.onAllNodesWithText("Calm Canvas").assertCountEquals(0)
         rule.onAllNodesWithText("Home experience").assertCountEquals(0)
+        rule.onAllNodesWithText("Select detected social apps").assertCountEquals(0)
         rule.onNodeWithText("Atmosphere").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Window shadow").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("Open screen usage").performScrollTo().assertIsDisplayed()
-        rule.onNodeWithText("Select detected social apps").performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -233,6 +330,7 @@ class LauncherUiTest {
         rule.waitForIdle()
         rule.onNodeWithText("Grant usage access").assertIsDisplayed()
         rule.onNodeWithText("Open App Info").assertIsDisplayed()
+        rule.onNodeWithText("Phone screen time").assertIsDisplayed()
     }
 
     // ---- Settings --------------------------------------------------------------------
@@ -283,27 +381,53 @@ class LauncherUiTest {
         rule.waitForIdle()
         listOf(
             "Appearance",
-            "Glance & Usage",
-            "Apps",
-            "Calendar",
-            "Data",
+            "Screen Usage",
             "Mindful Gate",
+            "Apps",
             "Home app",
             "About",
         ).forEach { label ->
             rule.onNodeWithText(label).performScrollTo().assertIsDisplayed()
         }
+        listOf("Calendar", "Data", "Glance & Usage").forEach { removed ->
+            rule.onAllNodesWithText(removed).assertCountEquals(0)
+        }
     }
 
     @Test
-    fun settings_reduceTransitions_toggles() {
+    fun settings_hidesRemovedBloat_andFiltersMindfulGateToDoomscrollingApps() {
         viewModel.openSettings()
         rule.waitForIdle()
-        assertFalse(viewModel.state.value.settings.reduceMotion)
+        listOf(
+            "Save a backup",
+            "Restore from backup",
+            "Limit to a time window",
+            "Session timebox reminder",
+            "Breath delay",
+            "Reminder note",
+            "Calendar glance on Home",
+            "Reduce transitions",
+            "Wallpaper scrim",
+        ).forEach { removed ->
+            rule.onAllNodesWithText(removed).assertCountEquals(0)
+        }
 
-        toggleLabelled("Reduce transitions").performClick()
+        val sampleApps = listOf(
+            LaunchTarget("com.instagram.android", ".Main", "Instagram"),
+            LaunchTarget("com.whatsapp", ".Main", "WhatsApp"),
+            LaunchTarget("com.example.calculator", ".Main", "Calculator"),
+        )
+        rule.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LauncherTheme(mode = ThemeMode.DARK) {
+                    SettingsScreen(viewModel, viewModel.state.value.copy(allApps = sampleApps))
+                }
+            }
+        }
         rule.waitForIdle()
-        assertTrue(viewModel.state.value.settings.reduceMotion)
+        rule.onNodeWithText("Instagram").performScrollTo().assertIsDisplayed()
+        rule.onAllNodesWithText("WhatsApp").assertCountEquals(0)
+        rule.onAllNodesWithText("Calculator").assertCountEquals(0)
     }
 
     @Test
@@ -331,7 +455,7 @@ class LauncherUiTest {
         rule.onNodeWithText("Home").performClick()
         rule.waitForIdle()
         assertEquals(Screen.HOME, viewModel.state.value.screen)
-        rule.onNodeWithText("Search apps").assertIsDisplayed()
+        rule.onNodeWithText("All apps").assertIsDisplayed()
     }
 
     @Test

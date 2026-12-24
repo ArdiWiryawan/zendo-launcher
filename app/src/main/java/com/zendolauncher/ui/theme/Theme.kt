@@ -18,36 +18,54 @@ import androidx.compose.ui.unit.sp
 import com.zendolauncher.data.ThemeMode
 
 /**
- * Calm, tactile two-theme palette: Soft Matte Charcoal (dark) and Warm Sage Paper (light).
+ * Editorial Paper & Tactile Calm palette with Circadian Night Shield adaptation.
  *
- * Dark avoids harsh pure-OLED void black (#0B0B0C) in favour of a warm matte charcoal
- * (#171718) that reads like dark paper rather than a powered-off screen. Light uses a
- * soft sage-warm paper (#EAECE5) at comfortable luminance so neither theme glares or
- * feels sterile.
+ * One restrained warm-ochre accent is reserved exclusively for active protection
+ * states (Night Shield, Dumb Phone Lock, Strict Posture, active breathing orb).
  */
 @Immutable
 data class LauncherPalette(
     val background: Color,
+    val surfaceElevated: Color,
     val primary: Color,
     val secondary: Color,
     val separator: Color,
+    val accent: Color,
     val isDark: Boolean,
+    val isNightShield: Boolean = false,
 )
 
 val DarkPalette = LauncherPalette(
-    background = Color(0xFF171718),
-    primary = Color(0xFFECEAE4),
-    secondary = Color(0xFF94918A),
-    separator = Color(0xFF2B2A28),
+    background = Color(0xFF161617),
+    surfaceElevated = Color(0xFF201F1E),
+    primary = Color(0xFFECE9E2),
+    secondary = Color(0xFF8F8C84),
+    separator = Color(0xFF2B2A27),
+    accent = Color(0xFFC98A4B),
     isDark = true,
+    isNightShield = false,
 )
 
 val LightPalette = LauncherPalette(
-    background = Color(0xFFEAECE5),
-    primary = Color(0xFF1D1F1C),
-    secondary = Color(0xFF676B63),
-    separator = Color(0xFFD3D7CC),
+    background = Color(0xFFECEEE7),
+    surfaceElevated = Color(0xFFE2E5DC),
+    primary = Color(0xFF1C1E1B),
+    secondary = Color(0xFF636860),
+    separator = Color(0xFFCFD4C8),
+    accent = Color(0xFF8F5B24),
     isDark = false,
+    isNightShield = false,
+)
+
+val NightShieldPalette = LauncherPalette(
+    background = Color(0xFF0E0E0F),
+    surfaceElevated = Color(0xFF171616),
+    primary = Color(0xFFCFCBC2),
+    secondary = Color(0xFF737069),
+    separator = Color(0xFF222120),
+    accent = Color(0xFFB87B3E),
+    isDark = true,
+    isNightShield = true,
 )
 
 val LocalPalette = staticCompositionLocalOf { DarkPalette }
@@ -58,9 +76,7 @@ object LauncherColors {
 }
 
 /**
- * Spacing scale. Screens used to carry inline dp literals with no shared vocabulary;
- * these are the only values a screen needs. [gutter] is the screen margin and
- * [touchTarget] is the Android minimum interactive size.
+ * Spacing scale shared by every screen.
  */
 object LauncherSpace {
     val xs = 4.dp
@@ -74,51 +90,79 @@ object LauncherSpace {
 }
 
 /**
- * Type scale. The clock is the only large element; everything else is quiet.
- * Nothing is uppercase, and letter-spacing appears only where size asks for it: the
- * clock tightens at 60.sp, and `section` and `action` open up so the small styles stay
- * legible. Hierarchy comes from size and colour rather than from shouting.
+ * Offline Editorial Typography:
+ * System serif gives the clock, screen titles, and daily anchor tactile paper warmth
+ * while crisp sans keeps dense app rows effortless to scan. Tabular numerals prevent
+ * jitter on timers and usage readouts.
  */
 object LauncherType {
     val clock = TextStyle(
-        fontFamily = FontFamily.Default,
-        fontSize = 60.sp,
+        fontFamily = FontFamily.Serif,
+        fontSize = 64.sp,
         fontWeight = FontWeight.Light,
-        letterSpacing = (-1.5).sp,
+        letterSpacing = (-2.0).sp,
+        fontFeatureSettings = "tnum",
     )
-    val date = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal)
-
-    /** Screen titles. Without this a title renders at list-row size and reads as a row. */
-    val title = TextStyle(fontSize = 20.sp, fontWeight = FontWeight.Normal)
-    val section = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, letterSpacing = 1.2.sp)
-
-    /** Explicit line heights: text-heavy rows otherwise inherit the font default. */
-    val appLabel = TextStyle(fontSize = 17.sp, fontWeight = FontWeight.Normal, lineHeight = 24.sp)
-    val body = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.Normal, lineHeight = 22.sp)
-    val secondary = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Normal)
-    val action = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.2.sp)
+    val editorialTitle = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontSize = 26.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.4).sp,
+        lineHeight = 32.sp,
+    )
+    val editorialQuote = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 24.sp,
+    )
+    val date = TextStyle(
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.1.sp,
+    )
+    val title = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontSize = 22.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.2).sp,
+    )
+    val section = TextStyle(
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 1.4.sp,
+    )
+    val appLabel = TextStyle(
+        fontSize = 17.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 24.sp,
+        letterSpacing = (-0.1).sp,
+    )
+    val body = TextStyle(
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 22.sp,
+    )
+    val secondary = TextStyle(
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum",
+    )
+    val action = TextStyle(
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.2.sp,
+    )
 }
 
 /**
- * The clock is the one large element, so it must never clip. At a raised system font
- * scale a fixed 60.sp renders wider than the screen. This shrinks the requested size
- * so the widest realistic clock string still fits the available width.
- *
- * Pure: depends only on its arguments. Ceiling is [base]; floor is 28sp. Upgrade path:
- * per-glyph autosize once `TextAutoSize` ships in the pinned Compose version.
+ * Pure fitting function ensuring the editorial clock never clips at raised font scales.
  */
-fun clockSizeSp(screenWidthDp: Int, fontScale: Float, base: Float = 60f): Float {
+fun clockSizeSp(screenWidthDp: Int, fontScale: Float, base: Float = 64f): Float {
     if (fontScale <= 0f) return base
-    // A caller that measures the window before layout can hand this 0, which would
-    // compute a negative available width and floor the clock at 28sp on a screen
-    // that has plenty of room. Fall back to the requested size instead.
     if (screenWidthDp <= 0) return base
     val available = screenWidthDp - 2 * LauncherSpace.gutter.value
-    // Widest realistic string is "12:59" plus the AM/PM run. The per-character advances
-    // are deliberately pessimistic: Roboto's digits advance at roughly 0.60em, and
-    // guessing low here is what would let the clock clip on a device whose font is
-    // slightly wider than expected. Over-estimating only costs a little size at very
-    // large font scales, which is the safe direction to be wrong in.
     val digitsEm = 4 * 0.60f
     val colonEm = 0.30f
     val suffixEm = 2 * 0.55f
@@ -128,13 +172,6 @@ fun clockSizeSp(screenWidthDp: Int, fontScale: Float, base: Float = 60f): Float 
     return fitted.coerceIn(28f, base)
 }
 
-/**
- * Material3 reads roles the launcher never sets — `DropdownMenu` takes its container
- * from `surfaceContainer`, its item colour from `onSurfaceVariant`, and any elevated
- * surface from `surfaceTint`. Unset roles fall back to Material's tonal palette, which
- * is how the one popup in the product ended up off-identity. Mapping every role onto
- * the two-tone palette keeps Material components looking like the launcher.
- */
 private fun ColorScheme.inLauncherPalette(palette: LauncherPalette): ColorScheme = copy(
     background = palette.background,
     surface = palette.background,
@@ -143,14 +180,11 @@ private fun ColorScheme.inLauncherPalette(palette: LauncherPalette): ColorScheme
     primary = palette.primary,
     onPrimary = palette.background,
     outline = palette.separator,
-    // Page-level containers stay the page.
     surfaceContainerLowest = palette.background,
     surfaceContainerLow = palette.background,
-    surfaceVariant = palette.background,
-    secondaryContainer = palette.background,
-    // Elevated containers need to separate from the page; the separator tone is the
-    // palette's single step off the background, and it is the menu's container.
-    surfaceContainer = palette.separator,
+    surfaceVariant = palette.surfaceElevated,
+    secondaryContainer = palette.surfaceElevated,
+    surfaceContainer = palette.surfaceElevated,
     surfaceContainerHigh = palette.separator,
     surfaceContainerHighest = palette.separator,
     onSurfaceVariant = palette.primary,
@@ -158,21 +192,22 @@ private fun ColorScheme.inLauncherPalette(palette: LauncherPalette): ColorScheme
     outlineVariant = palette.separator,
     inverseSurface = palette.primary,
     inverseOnSurface = palette.background,
-    // Transparent, or Material3 tints every elevated surface toward it.
     surfaceTint = Color.Transparent,
     scrim = palette.background,
-    error = palette.primary,
+    error = palette.accent,
     onError = palette.background,
 )
 
 @Composable
-fun LauncherTheme(mode: ThemeMode, content: @Composable () -> Unit) {
-    // Two themes, because two are enough: System was a third state that only meant
-    // "the app does not know what it is", and it made the light palette appear on
-    // phones the user had already decided should be dark.
-    val palette = when (mode) {
-        ThemeMode.LIGHT -> LightPalette
-        ThemeMode.DARK -> DarkPalette
+fun LauncherTheme(
+    mode: ThemeMode,
+    nightShieldActive: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val palette = when {
+        nightShieldActive -> NightShieldPalette
+        mode == ThemeMode.LIGHT -> LightPalette
+        else -> DarkPalette
     }
     val scheme = if (palette.isDark) {
         darkColorScheme().inLauncherPalette(palette)

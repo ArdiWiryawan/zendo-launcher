@@ -6,21 +6,29 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zendolauncher.BuildConfig
+import com.zendolauncher.core.AddictionAppCatalog
 import com.zendolauncher.core.AppQuery
 import com.zendolauncher.core.CalendarCache
 import com.zendolauncher.core.DailyUsageSnapshot
 import com.zendolauncher.core.DayRecord
+import com.zendolauncher.core.FrictionEngine
+import com.zendolauncher.core.FrictionPlan
 import com.zendolauncher.core.Highlight
 import com.zendolauncher.core.HomeLayout
 import com.zendolauncher.core.MindfulGate
+import com.zendolauncher.core.PactState
 import com.zendolauncher.core.PageType
+import com.zendolauncher.core.RiskCategory
+import com.zendolauncher.core.ShieldProfile
 import com.zendolauncher.core.SocialAppDefaults
 import com.zendolauncher.core.TaskItem
+import com.zendolauncher.core.UlyssesPact
 import com.zendolauncher.core.primary
 import com.zendolauncher.data.BackupContents
 import com.zendolauncher.data.BackupParse
 import com.zendolauncher.data.BackupPrefs
 import com.zendolauncher.data.BridgeJson
+import com.zendolauncher.data.DailyUrgeStats
 import com.zendolauncher.data.FocusNoteStore
 import com.zendolauncher.data.HighlightStore
 import com.zendolauncher.data.HistoryStore
@@ -31,6 +39,7 @@ import com.zendolauncher.data.SettingsStore
 import com.zendolauncher.data.TaskStore
 import com.zendolauncher.data.ThemeMode
 import com.zendolauncher.data.TodayActionStore
+import com.zendolauncher.data.UrgeTrackerStore
 import com.zendolauncher.data.WallpaperPhotoStore
 import com.zendolauncher.model.CalendarEvent
 import com.zendolauncher.model.DeviceCalendar
@@ -64,7 +73,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 
-enum class Screen { ONBOARDING, HOME, APPS, SETTINGS, CALENDAR, HISTORY, USAGE, HIGHLIGHT_EDITOR, TASK_EDITOR }
+enum class Screen { ONBOARDING, HOME, APPS, SETTINGS, SHIELD, CALENDAR, HISTORY, USAGE, HIGHLIGHT_EDITOR, TASK_EDITOR }
 
 /** A parsed backup file waiting on the restore confirmation. */
 data class BackupPreviewUi(
@@ -185,6 +194,14 @@ data class UiState(
     val dailyUsage: DailyUsageSnapshot = DailyUsageSnapshot.EMPTY,
     val customWallpaperBitmap: Bitmap? = null,
     val hasNotificationPermission: Boolean = true,
+    // ---- Asymmetric Friction & Shield Hub (local, offline) -----------------------
+    val urgeStats: DailyUrgeStats = DailyUrgeStats.EMPTY,
+    val nightShieldActive: Boolean = false,
+    val focusLockActive: Boolean = false,
+    val focusLockRemainingMillis: Long = 0L,
+    val pactState: PactState = PactState.Open,
+    val shieldNotice: String? = null,
+    val pendingFrictionPlan: FrictionPlan? = null,
 )
 
 /** The four app lists, grouped only so [`lists`]'s `combine` stays within its arity. */
@@ -225,6 +242,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val calendarRepository = CalendarRepository(application)
     private val usageRepository = UsageRepository(application)
     private val wallpaperPhotoStore = WallpaperPhotoStore(application)
+    private val urgeTrackerStore = UrgeTrackerStore(application)
     private val reminderScheduler = SessionReminderScheduler(application)
     private val appLauncher = AppLauncher(application)
 
@@ -320,6 +338,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val _dailyUsage = MutableStateFlow(DailyUsageSnapshot.EMPTY)
     private val _customWallpaperBitmap = MutableStateFlow<Bitmap?>(null)
     private val _hasNotificationPermission = MutableStateFlow(true)
+    private val _pendingFrictionPlan = MutableStateFlow<FrictionPlan?>(null)
+    private val _shieldNotice = MutableStateFlow<String?>(null)
+    private val _clockTick = MutableStateFlow(System.currentTimeMillis())
+    private var shieldNoticeJob: Job? = null
 
     /** Where Back returns from Settings; lets Back-to-drawer keep the drawer query. */
     private var settingsReturn: Screen = Screen.HOME
@@ -532,11 +554,28 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    private data class ShieldExtras(
+        val urgeStats: DailyUrgeStats,
+        val shieldNotice: String?,
+        val pendingFrictionPlan: FrictionPlan?,
+        val clockTick: Long,
+    )
+
+    private val shieldExtras: Flow<ShieldExtras> = combine(
+        urgeTrackerStore.stats,
+        _shieldNotice,
+        _pendingFrictionPlan,
+        _clockTick,
+    ) { urgeStats, shieldNotice, pendingPlan, clockTick ->
+        ShieldExtras(urgeStats, shieldNotice, pendingPlan, clockTick)
+    }
+
     private data class WellbeingVisuals(
         val usageAccess: Boolean,
         val dailyUsage: DailyUsageSnapshot,
         val customWallpaper: Bitmap?,
         val hasNotificationPermission: Boolean,
+        val shield: ShieldExtras,
     )
 
     private val wellbeingVisuals: Flow<WellbeingVisuals> = combine(
@@ -544,8 +583,9 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         _dailyUsage,
         _customWallpaperBitmap,
         _hasNotificationPermission,
-    ) { usageAccess, dailyUsage, customWallpaper, hasNotif ->
-        WellbeingVisuals(usageAccess, dailyUsage, customWallpaper, hasNotif)
+        shieldExtras,
+    ) { usageAccess, dailyUsage, customWallpaper, hasNotif, shield ->
+        WellbeingVisuals(usageAccess, dailyUsage, customWallpaper, hasNotif, shield)
     }
 
     private val overlays: Flow<Pair<LaunchTarget?, Boolean>> = combine(_pendingPause, _addingPage) { a, b -> a to b }
@@ -553,6 +593,20 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     val state: StateFlow<UiState> =
         combine(base, overlays, today, extras, wellbeingVisuals) {
                 base, (pendingPause, addingPage), t, x, w ->
+            val settings = base.settings
+            val nowMs = nowMillis()
+            val nightActive = isNightShieldActiveNow(settings)
+            val focusRemaining = (settings.focusLockUntilMillis - nowMs).coerceAtLeast(0L)
+            val focusActive = focusRemaining > 0L
+            val pactEffective = settings.ulyssesLockEnabled || settings.shieldProfile == ShieldProfile.STRICT || focusActive
+            val pact = UlyssesPact.evaluate(
+                pactActive = pactEffective,
+                profile = settings.shieldProfile,
+                nightShieldActive = nightActive,
+                focusLockActive = focusActive,
+                nowMillis = nowMs,
+                unlockRequestedAtMillis = settings.ulyssesUnlockRequestedAtMillis,
+            )
             base.copy(
                 pendingPause = pendingPause,
                 highlights = t.highlights,
@@ -596,6 +650,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 dailyUsage = w.dailyUsage,
                 customWallpaperBitmap = w.customWallpaper,
                 hasNotificationPermission = w.hasNotificationPermission,
+                urgeStats = w.shield.urgeStats,
+                nightShieldActive = nightActive,
+                focusLockActive = focusActive,
+                focusLockRemainingMillis = focusRemaining,
+                pactState = pact,
+                shieldNotice = w.shield.shieldNotice,
+                pendingFrictionPlan = w.shield.pendingFrictionPlan,
             )
         }.stateIn(
             viewModelScope,
@@ -704,6 +765,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val usageGranted = usageRepository.hasAccess()
         _usageAccess.value = usageGranted
         _hasNotificationPermission.value = reminderScheduler.hasNotificationPermission()
+        urgeTrackerStore.refreshIfNewDay()
+        _clockTick.value = nowMillis()
 
         if (usageGranted) {
             refreshUsage()
@@ -748,9 +811,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         val current = settingsStore.settings.value
         if (current.socialDefaultsSeeded) return
         val socialKeys = SocialAppDefaults.findSocialKeys(installed)
+        if (socialKeys.isEmpty()) return
         settingsStore.update { s ->
             if (s.socialDefaultsSeeded) s
             else s.copy(
+                pauseEnabled = true,
+                pauseDelaySeconds = MindfulGate.DEFAULT_DELAY_SECONDS,
+                gateTimeboxEnabled = true,
                 distract = s.distract + socialKeys,
                 socialDefaultsSeeded = true,
             )
@@ -810,6 +877,13 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun openUsage() {
         _screen.value = Screen.USAGE
         refreshUsage()
+    }
+
+    fun openShield() {
+        _clockTick.value = nowMillis()
+        urgeTrackerStore.refreshIfNewDay()
+        _shieldNotice.value = null
+        _screen.value = Screen.SHIELD
     }
 
     fun goHome() {
@@ -915,7 +989,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 goHome()
                 return true
             }
-            Screen.CALENDAR, Screen.HISTORY, Screen.USAGE -> {
+            Screen.CALENDAR, Screen.HISTORY, Screen.USAGE, Screen.SHIELD -> {
                 goHome()
                 return true
             }
@@ -1031,16 +1105,35 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
      */
     fun launch(target: LaunchTarget) {
         val settings = settingsStore.settings.value
-        val pause = AccessWindow.shouldPause(
-            pauseEnabled = settings.pauseEnabled,
-            inDistract = target.key in settings.distract,
-            windowEnabled = settings.windowEnabled,
-            nowMinute = nowMinuteOfDay(),
-            startMinute = settings.windowStartMinute,
-            endMinute = settings.windowEndMinute,
-        )
+        val nowMs = nowMillis()
+        val nowMinute = nowMinuteOfDay()
+        val nightActive = isNightShieldActiveNow(settings, nowMinute)
+        val focusActive = settings.focusLockUntilMillis > nowMs
+        val autoBrowserShield = (nightActive && settings.nightShieldBrowsers || focusActive) &&
+            AddictionAppCatalog.isBrowser(target)
+        val inShielded = target.key in settings.distract || autoBrowserShield
+        val pause = if (focusActive && inShielded) {
+            true
+        } else {
+            AccessWindow.shouldPause(
+                pauseEnabled = settings.pauseEnabled || (nightActive && autoBrowserShield),
+                inDistract = inShielded,
+                windowEnabled = settings.windowEnabled,
+                nowMinute = nowMinute,
+                startMinute = settings.windowStartMinute,
+                endMinute = settings.windowEndMinute,
+            )
+        }
         if (pause) {
             if (_usageAccess.value) refreshUsage()
+            val attempts = urgeTrackerStore.attemptsFor(target.key)
+            _pendingFrictionPlan.value = FrictionEngine.compute(
+                profile = settings.shieldProfile,
+                baseDelaySeconds = settings.pauseDelaySeconds,
+                attemptsToday = attempts,
+                nightShieldActive = nightActive,
+                focusLockActive = focusActive,
+            )
             _pendingPause.value = target
         } else {
             appLauncher.launch(target)
@@ -1048,11 +1141,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     /**
-     * Completes the Mindful Gate: launches the target app and, if a session timebox
-     * was chosen, schedules a quiet local notification reminder.
+     * Completes the Mindful Gate: records today's attempt, launches the target app and,
+     * if a session timebox was chosen, schedules a quiet local notification reminder.
      */
     fun confirmPause(timeboxMinutes: Int? = null, intention: String? = null) {
         val target = _pendingPause.value ?: return
+        urgeTrackerStore.recordAttempt(target.key)
         if (timeboxMinutes != null && timeboxMinutes > 0) {
             reminderScheduler.schedule(
                 targetKey = target.key,
@@ -1063,10 +1157,17 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
         appLauncher.launch(target)
         _pendingPause.value = null
+        _pendingFrictionPlan.value = null
     }
 
-    /** The dialog's Cancel: back to the list, nothing launched. */
-    fun cancelPause() { _pendingPause.value = null }
+    /** The dialog's Cancel / Put it down: records a resisted urge when user backed out consciously. */
+    fun cancelPause(resisted: Boolean = false) {
+        if (resisted && _pendingPause.value != null) {
+            urgeTrackerStore.recordResisted()
+        }
+        _pendingPause.value = null
+        _pendingFrictionPlan.value = null
+    }
 
     /** Reorders a pinned app on the primary APPS page by [delta] (-1 up, +1 down). */
     fun reorderPinnedOnHome(key: String, delta: Int) {
@@ -1207,6 +1308,196 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun setWindowEnd(minuteOfDay: Int) =
         settingsStore.update { it.copy(windowEndMinute = minuteOfDay.coerceIn(0, AccessWindow.MINUTES_PER_DAY - 1)) }
+
+    // ---- Shield Hub, Circadian Night Shield & Ulysses Pact ---------------------------
+
+    internal var nowMillis: () -> Long = { System.currentTimeMillis() }
+
+    internal fun isNightShieldActiveNow(
+        settings: LauncherSettings = settingsStore.settings.value,
+        nowMinute: Int = nowMinuteOfDay(),
+    ): Boolean =
+        settings.nightShieldEnabled &&
+            AccessWindow.contains(nowMinute, settings.nightShieldStartMinute, settings.nightShieldEndMinute)
+
+    fun effectiveShieldedKeys(
+        settings: LauncherSettings = state.value.settings,
+        allApps: List<LaunchTarget> = state.value.allApps,
+        nightActive: Boolean = state.value.nightShieldActive,
+        focusActive: Boolean = state.value.focusLockActive,
+    ): Set<String> {
+        val base = settings.distract
+        return if ((nightActive && settings.nightShieldBrowsers) || focusActive) {
+            base + AddictionAppCatalog.keysForCategory(allApps, RiskCategory.BROWSERS)
+        } else {
+            base
+        }
+    }
+
+    fun currentPactState(): PactState {
+        val settings = settingsStore.settings.value
+        val nowMs = nowMillis()
+        val nightActive = isNightShieldActiveNow(settings)
+        val focusActive = settings.focusLockUntilMillis > nowMs
+        val pactEffective = settings.ulyssesLockEnabled || settings.shieldProfile == ShieldProfile.STRICT || focusActive
+        return UlyssesPact.evaluate(
+            pactActive = pactEffective,
+            profile = settings.shieldProfile,
+            nightShieldActive = nightActive,
+            focusLockActive = focusActive,
+            nowMillis = nowMs,
+            unlockRequestedAtMillis = settings.ulyssesUnlockRequestedAtMillis,
+        )
+    }
+
+    private fun canWeakenProtection(): Boolean {
+        val pact = currentPactState()
+        return when (pact) {
+            PactState.Open, is PactState.Unlocked -> true
+            is PactState.Locked -> {
+                showShieldNotice(pact.reason)
+                false
+            }
+            is PactState.CoolingOff -> {
+                showShieldNotice("Cooling off · ${UlyssesPact.formatCountdown(pact.remainingMillis)} remaining.")
+                false
+            }
+        }
+    }
+
+    fun showShieldNotice(message: String) {
+        shieldNoticeJob?.cancel()
+        _shieldNotice.value = message
+        shieldNoticeJob = viewModelScope.launch {
+            delay(5_000L)
+            _shieldNotice.value = null
+        }
+    }
+
+    fun clearShieldNotice() {
+        shieldNoticeJob?.cancel()
+        _shieldNotice.value = null
+    }
+
+    fun setDailyAnchor(text: String) {
+        val clean = text.trim().take(80)
+        settingsStore.update { it.copy(dailyAnchor = clean) }
+    }
+
+    fun setShieldProfile(profile: ShieldProfile) {
+        val current = settingsStore.settings.value.shieldProfile
+        if (profile == current) return
+        if (current == ShieldProfile.STRICT && profile == ShieldProfile.CALM && !canWeakenProtection()) {
+            return
+        }
+        settingsStore.update {
+            it.copy(
+                shieldProfile = profile,
+                ulyssesUnlockRequestedAtMillis = 0L,
+            )
+        }
+        _clockTick.value = nowMillis()
+    }
+
+    fun setNightShieldEnabled(enabled: Boolean) {
+        if (!enabled && !canWeakenProtection()) return
+        settingsStore.update { it.copy(nightShieldEnabled = enabled) }
+        _clockTick.value = nowMillis()
+    }
+
+    fun setNightShieldStart(minuteOfDay: Int) {
+        val wrapped = Math.floorMod(minuteOfDay, AccessWindow.MINUTES_PER_DAY)
+        settingsStore.update { it.copy(nightShieldStartMinute = wrapped) }
+        _clockTick.value = nowMillis()
+    }
+
+    fun setNightShieldEnd(minuteOfDay: Int) {
+        val wrapped = Math.floorMod(minuteOfDay, AccessWindow.MINUTES_PER_DAY)
+        settingsStore.update { it.copy(nightShieldEndMinute = wrapped) }
+        _clockTick.value = nowMillis()
+    }
+
+    fun setNightShieldBrowsers(enabled: Boolean) {
+        if (!enabled && !canWeakenProtection()) return
+        settingsStore.update { it.copy(nightShieldBrowsers = enabled) }
+    }
+
+    fun setVaultEnabled(enabled: Boolean) {
+        if (!enabled && !canWeakenProtection()) return
+        settingsStore.update { it.copy(vaultEnabled = enabled) }
+    }
+
+    fun setUlyssesLockEnabled(enabled: Boolean) {
+        if (!enabled && !canWeakenProtection()) return
+        settingsStore.update {
+            it.copy(
+                ulyssesLockEnabled = enabled,
+                ulyssesUnlockRequestedAtMillis = if (enabled) 0L else it.ulyssesUnlockRequestedAtMillis,
+            )
+        }
+        _clockTick.value = nowMillis()
+    }
+
+    fun requestUlyssesUnlock() {
+        val nowMs = nowMillis()
+        settingsStore.update { it.copy(ulyssesUnlockRequestedAtMillis = nowMs) }
+        _clockTick.value = nowMs
+        val coolOffMinutes = if (settingsStore.settings.value.shieldProfile == ShieldProfile.STRICT) 30 else 10
+        showShieldNotice("Cool-off started. Weakening unlocks in ${coolOffMinutes}m.")
+    }
+
+    fun startFocusLock(durationMinutes: Int) {
+        val safeMinutes = durationMinutes.coerceIn(5, 12 * 60)
+        val until = nowMillis() + safeMinutes * 60_000L
+        settingsStore.update {
+            it.copy(
+                focusLockUntilMillis = until,
+                pauseEnabled = true,
+            )
+        }
+        _clockTick.value = nowMillis()
+        showShieldNotice("Dumb Phone Mode active for ${safeMinutes}m.")
+    }
+
+    fun startFocusLockUntilMorning() {
+        val settings = settingsStore.settings.value
+        val nowMinute = nowMinuteOfDay()
+        val targetMinute = settings.nightShieldEndMinute
+        val diffMinutes = Math.floorMod(targetMinute - nowMinute, AccessWindow.MINUTES_PER_DAY)
+            .let { if (it <= 0) 8 * 60 else it }
+        startFocusLock(diffMinutes)
+    }
+
+    fun shieldCategory(category: RiskCategory) {
+        val keys = AddictionAppCatalog.keysForCategory(state.value.allApps, category)
+        if (keys.isEmpty()) {
+            showShieldNotice("No ${category.label.lowercase()} apps detected.")
+            return
+        }
+        settingsStore.update { current ->
+            current.copy(
+                pauseEnabled = true,
+                distract = current.distract + keys,
+            )
+        }
+        showShieldNotice("Shielded ${keys.size} ${category.label.lowercase()} app${if (keys.size == 1) "" else "s"}.")
+    }
+
+    fun toggleDistractGuarded(key: String) {
+        val removing = key in settingsStore.settings.value.distract
+        if (removing && !canWeakenProtection()) return
+        settingsStore.update { current ->
+            val next = if (removing) current.distract - key else current.distract + key
+            current.copy(
+                pauseEnabled = if (!removing) true else current.pauseEnabled,
+                distract = next,
+            )
+        }
+    }
+
+    fun tickShieldClock() {
+        _clockTick.value = nowMillis()
+    }
 
     /**
      * The device's local wall-clock minute-of-day. Read at the moment of a tap and

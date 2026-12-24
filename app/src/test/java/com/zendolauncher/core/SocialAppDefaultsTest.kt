@@ -34,4 +34,21 @@ class SocialAppDefaultsTest {
             SocialAppDefaults.findSocialKeys(installed),
         )
     }
+
+    @Test
+    fun `isSocialTarget matches doomscrolling packages or labels and ignores WhatsApp and Calendar`() {
+        assertTrue(SocialAppDefaults.isSocialTarget(LaunchTarget("com.instagram.android", ".Main", "Instagram")))
+        assertTrue(SocialAppDefaults.isSocialTarget(LaunchTarget("com.twitter.android", ".Main", "X")))
+        assertTrue(SocialAppDefaults.isSocialTarget(LaunchTarget("com.google.android.youtube", ".Home", "YouTube")))
+        assertTrue(SocialAppDefaults.isSocialTarget(LaunchTarget("com.custom.client", ".Main", "X")))
+        assertTrue(SocialAppDefaults.isSocialTarget(LaunchTarget("com.custom.tube", ".Main", "YouTube")))
+
+        assertFalse(SocialAppDefaults.isSocialTarget(LaunchTarget("com.whatsapp", ".Main", "WhatsApp")))
+        assertFalse(SocialAppDefaults.isSocialTarget(LaunchTarget("com.google.android.calendar", ".AllInOne", "Calendar")))
+        assertFalse(
+            SocialAppDefaults.isSocialTarget(
+                LaunchTarget("com.instagram.android", null, "Instagram", shortcutId = "dm"),
+            ),
+        )
+    }
 }

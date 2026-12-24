@@ -4,7 +4,6 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,9 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
-import com.zendolauncher.core.CalendarGlance
 import com.zendolauncher.core.UsageCalculator
 import com.zendolauncher.data.LabelCase
 import com.zendolauncher.platform.UsageRepository
@@ -63,14 +60,14 @@ fun UsageScreen(viewModel: LauncherViewModel, state: UiState) {
             Spacer(Modifier.height(LauncherSpace.md))
             Hairline()
             Spacer(Modifier.height(LauncherSpace.md))
-            UsageOverviewBody(viewModel = viewModel, state = state, includeCalendarGlance = false)
+            UsageOverviewBody(viewModel = viewModel, state = state)
             Spacer(Modifier.height(LauncherSpace.xl))
         }
     }
 }
 
 /**
- * Calm Canvas Usage & Glance page (`PageType.WIDGET`).
+ * Calm Canvas Usage page (`PageType.WIDGET`).
  */
 @Composable
 fun UsagePage(viewModel: LauncherViewModel, state: UiState) {
@@ -83,11 +80,11 @@ fun UsagePage(viewModel: LauncherViewModel, state: UiState) {
             .padding(horizontal = LauncherSpace.gutter),
     ) {
         Spacer(Modifier.height(LauncherSpace.xl))
-        Text("Usage & Glance", style = LauncherType.title, color = LauncherColors.current.primary)
+        Text("Screen usage", style = LauncherType.title, color = LauncherColors.current.primary)
         Spacer(Modifier.height(LauncherSpace.md))
         Hairline()
         Spacer(Modifier.height(LauncherSpace.md))
-        UsageOverviewBody(viewModel = viewModel, state = state, includeCalendarGlance = true)
+        UsageOverviewBody(viewModel = viewModel, state = state)
         Spacer(Modifier.height(LauncherSpace.xl))
     }
 }
@@ -97,38 +94,9 @@ fun UsagePage(viewModel: LauncherViewModel, state: UiState) {
 private fun UsageOverviewBody(
     viewModel: LauncherViewModel,
     state: UiState,
-    includeCalendarGlance: Boolean,
 ) {
     val palette = LauncherColors.current
     val context = LocalContext.current
-
-    if (includeCalendarGlance) {
-        SectionHeading("Next up")
-        Spacer(Modifier.height(LauncherSpace.sm))
-        if (!state.calendarPermission) {
-            EmptyNote("Calendar access is off.")
-            QuietAction("Open calendar", onClick = { viewModel.openCalendar() })
-        } else {
-            val summary = remember(state.calendarEvents) {
-                CalendarGlance.summarize(state.calendarEvents, System.currentTimeMillis())
-            }
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clickable(role = Role.Button) { viewModel.openCalendar() }
-                    .padding(vertical = LauncherSpace.xs),
-            ) {
-                Text(summary.headline, style = LauncherType.body, color = palette.primary)
-                summary.subline?.let {
-                    Spacer(Modifier.height(LauncherSpace.xs))
-                    SecondaryText(it)
-                }
-            }
-        }
-        Spacer(Modifier.height(LauncherSpace.lg))
-        Hairline()
-        Spacer(Modifier.height(LauncherSpace.md))
-    }
 
     SectionHeading("Today on screen")
     Spacer(Modifier.height(LauncherSpace.sm))
@@ -152,7 +120,7 @@ private fun UsageOverviewBody(
             verticalArrangement = Arrangement.spacedBy(LauncherSpace.xs),
         ) {
             QuietAction("Grant usage access") {
-                runCatching { context.startActivity(UsageRepository(context).settingsIntent()) }
+                UsageRepository(context).openUsageAccessSettings()
             }
             QuietAction("Open App Info") {
                 val intent = Intent(
@@ -160,6 +128,9 @@ private fun UsageOverviewBody(
                     Uri.fromParts("package", context.packageName, null),
                 ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 runCatching { context.startActivity(intent) }
+            }
+            QuietAction("Phone screen time") {
+                UsageRepository(context).openSystemScreenTime()
             }
             QuietAction("Refresh") { viewModel.refreshUsage() }
         }
@@ -174,10 +145,16 @@ private fun UsageOverviewBody(
         Spacer(Modifier.height(LauncherSpace.xs))
         SecondaryText("${snapshot.totalLaunches} app opens today · local only")
         Spacer(Modifier.height(LauncherSpace.sm))
-        Row(horizontalArrangement = Arrangement.spacedBy(LauncherSpace.lg)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(LauncherSpace.lg),
+            verticalArrangement = Arrangement.spacedBy(LauncherSpace.xs),
+        ) {
             QuietAction("Refresh") { viewModel.refreshUsage() }
             QuietAction("Manage access") {
-                runCatching { context.startActivity(UsageRepository(context).settingsIntent()) }
+                UsageRepository(context).openUsageAccessSettings()
+            }
+            QuietAction("Phone screen time") {
+                UsageRepository(context).openSystemScreenTime()
             }
         }
 

@@ -1,21 +1,30 @@
 package com.zendolauncher.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,77 +32,126 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.zendolauncher.core.AddictionAppCatalog
 import com.zendolauncher.core.AppQuery
+import com.zendolauncher.core.ShieldProfile
 import com.zendolauncher.core.UsageCalculator
 import com.zendolauncher.model.LaunchTarget
 import com.zendolauncher.ui.theme.LauncherColors
 import com.zendolauncher.ui.theme.LauncherSpace
 import com.zendolauncher.ui.theme.LauncherType
+import kotlinx.coroutines.launch
 
 /** The bucket for labels that do not normalise to a letter: digits and symbols. */
 private const val NON_LETTER_BUCKET = "#"
 
 /**
- * The app drawer. Its job is to put a name into the field, so search leads the screen
- * and the alphabetical list is the fallback for a user who does not know what to type.
- *
- * The screen consumes the IME inset itself rather than the window: the activity is
- * edge-to-edge and, at targetSdk 36, the window no longer resizes for the keyboard, so
- * without it the bottom action row and the last results sit behind the IME.
+ * Asymmetric App Drawer:
+ * - Does NOT auto-summon the keyboard unless [UiState.autoFocusSearch] is explicitly set,
+ *   reducing impulsive searches.
+ * - Tactile alphabet scrubber rail with per-letter haptic ticks for Dumb-Phone speed.
+ * - In Strict Mode, shielded apps are moved into a collapsed **Quarantine Vault** at the bottom.
  */
 @Composable
 fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
     val palette = LauncherColors.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
-    // The drawer exists to be typed into, so the field takes focus on arrival instead of
-    // costing a tap every time. When Home's search pill opened it, the keyboard is raised
-    // as well — the tap already said what the user wants — and the one-shot flag is
-    // consumed so a later browse-in does not summon it again.
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+    // Only auto-focus when explicitly requested — never ambush the user with the keyboard.
+    LaunchedEffect(state.autoFocusSearch) {
         if (state.autoFocusSearch) {
+            focusRequester.requestFocus()
             keyboard?.show()
             viewModel.consumeAutoFocusSearch()
         }
     }
 
-    // Retained across re-entry via the view model (no animation library): leaving for
-    // Settings and coming back lands where the list was, not at the top.
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = viewModel.drawerIndex,
         initialFirstVisibleItemScrollOffset = viewModel.drawerOffset,
     )
 
+    val shieldedKeys = remember(
+        state.settings.distract,
+        state.settings.nightShieldBrowsers,
+        state.allApps,
+        state.nightShieldActive,
+        state.focusLockActive,
+    ) {
+        viewModel.effectiveShieldedKeys(
+            settings = state.settings,
+            allApps = state.allApps,
+            nightActive = state.nightShieldActive,
+            focusActive = state.focusLockActive,
+        )
+    }
+
+    val vaultActive = state.settings.shieldProfile == ShieldProfile.STRICT &&
+        state.settings.vaultEnabled &&
+        state.query.isBlank()
+
+    var vaultExpanded by remember { mutableStateOf(false) }
+    var scrubbingLetter by remember { mutableStateOf<String?>(null) }
+
+    val list = state.results
+    val calmApps = remember(list, shieldedKeys, vaultActive) {
+        if (vaultActive) list.filter { it.key !in shieldedKeys } else list
+    }
+    val vaultApps = remember(list, shieldedKeys, vaultActive) {
+        if (vaultActive) list.filter { it.key in shieldedKeys } else emptyList()
+    }
+
+    // Build letter groups and LazyColumn item indices for the tactile scrubber rail.
+    val grouped = remember(calmApps, state.query) {
+        if (state.query.isBlank()) calmApps.groupBy { letterOf(it.label) } else emptyMap()
+    }
+    val letterIndices = remember(grouped) {
+        val map = LinkedHashMap<String, Int>()
+        var cursor = 0
+        grouped.forEach { (letter, group) ->
+            map[letter] = cursor
+            cursor += 1 + group.size
+        }
+        map
+    }
+    val letters = remember(letterIndices) { letterIndices.keys.toList() }
+
     Column(
         Modifier
             .fillMaxSize()
             .background(palette.background)
-            // Bars before the IME, and the order is load-bearing: each inset modifier
-            // consumes the insets it applies, and the IME inset is reported net of what
-            // was consumed, so the second call only adds the keyboard's height above the
-            // bars. Reversed, the two would stack and leave a bar-height gap above the
-            // keyboard for as long as it is open.
             .systemBarsPadding()
             .imePadding()
             .padding(horizontal = LauncherSpace.gutter),
     ) {
         Spacer(Modifier.height(LauncherSpace.lg))
-        // Swipe-down chrome: the header owns the downward swipe so the scrolling list
-        // keeps its gesture. A deliberate pull returns to the same Home page.
         Column(
             Modifier
                 .fillMaxWidth()
@@ -124,16 +182,11 @@ fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
                 singleLine = true,
                 textStyle = LauncherType.appLabel.copy(color = palette.primary),
                 cursorBrush = SolidColor(palette.primary),
-                // App names are proper nouns: autocorrect and auto-capitalisation only
-                // ever rewrite them into something that matches nothing.
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.None,
                     autoCorrectEnabled = false,
                     imeAction = ImeAction.Search,
                 ),
-                // The list is already ranked as the query is typed, so submitting has
-                // nothing left to resolve. The only friction left is the keyboard over
-                // the results, and Search is the gesture that removes it.
                 keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
                 decorationBox = { inner ->
                     if (state.query.isEmpty()) {
@@ -144,9 +197,6 @@ fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
                 modifier = Modifier
                     .weight(1f)
                     .focusRequester(focusRequester)
-                    // The "Search" placeholder is a sibling Text in the decoration box, so
-                    // it is not part of this field's semantics and a screen reader would
-                    // announce an unnamed text box. Name it here instead.
                     .semantics { contentDescription = "Search apps" },
             )
             if (state.query.isNotEmpty()) {
@@ -158,42 +208,141 @@ fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
         Hairline()
         Spacer(Modifier.height(LauncherSpace.md))
 
-        val list = state.results
-        SectionHeading(if (state.query.isBlank()) "${list.size} apps" else "Results")
+        val headingText = when {
+            state.query.isNotBlank() -> "Results"
+            vaultActive && vaultApps.isNotEmpty() -> "${calmApps.size} apps · ${vaultApps.size} vaulted"
+            else -> "${list.size} apps"
+        }
+        SectionHeading(headingText)
         Spacer(Modifier.height(LauncherSpace.sm))
 
         if (list.isEmpty()) {
             EmptyNote(
                 when {
-                    // "No apps" is only true once the first enumeration has finished;
-                    // before that the honest state is that nothing is known yet.
                     state.isLoading -> "Looking for apps…"
                     state.query.isBlank() -> "No launchable apps found."
                     else -> "Nothing matches \"${state.query}\"."
                 },
             )
+            Spacer(Modifier.weight(1f))
         } else {
-            // Instant swap, no animation library: state is saved on dispose so
-            // re-entry restores the position instead of jumping to the top.
             DisposableEffect(Unit) {
                 onDispose {
                     viewModel.drawerIndex = listState.firstVisibleItemIndex
                     viewModel.drawerOffset = listState.firstVisibleItemScrollOffset
                 }
             }
-            LazyColumn(Modifier.weight(1f), state = listState) {
-                if (state.query.isBlank()) {
-                    // Headers only without a query: search results are ranked, not
-                    // alphabetical, and a letter over them would be a lie.
-                    list.groupBy { letterOf(it.label) }.forEach { (letter, group) ->
-                        stickyHeader(key = "letter-$letter") { LetterHeader(letter) }
-                        items(group, key = { it.key }) { target ->
-                            AppListRow(viewModel, state, target)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(end = if (state.query.isBlank() && letters.size >= 4) 24.dp else 0.dp),
+                    state = listState,
+                ) {
+                    if (state.query.isBlank()) {
+                        grouped.forEach { (letter, group) ->
+                            stickyHeader(key = "letter-$letter") { LetterHeader(letter) }
+                            items(group, key = { it.key }) { target ->
+                                AppListRow(
+                                    viewModel = viewModel,
+                                    state = state,
+                                    target = target,
+                                    isShielded = target.key in shieldedKeys,
+                                    shieldTag = if (target.key in shieldedKeys) "shielded" else null,
+                                    dimmed = (state.nightShieldActive || state.focusLockActive) && target.key in shieldedKeys,
+                                )
+                            }
+                        }
+                        if (vaultActive && vaultApps.isNotEmpty()) {
+                            item(key = "quarantine-vault") {
+                                Spacer(Modifier.height(LauncherSpace.lg))
+                                QuarantineVaultCard(
+                                    apps = vaultApps,
+                                    expanded = vaultExpanded,
+                                    onToggle = {
+                                        HapticCue.performTick(view)
+                                        val nextExpanded = !vaultExpanded
+                                        vaultExpanded = nextExpanded
+                                        if (nextExpanded) {
+                                            scope.launch {
+                                                listState.animateScrollToItem(
+                                                    (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0),
+                                                )
+                                            }
+                                        }
+                                    },
+                                    viewModel = viewModel,
+                                    state = state,
+                                )
+                                Spacer(Modifier.height(LauncherSpace.lg))
+                            }
+                        }
+                    } else {
+                        items(list, key = { it.key }) { target ->
+                            val inVault = state.settings.shieldProfile == ShieldProfile.STRICT &&
+                                state.settings.vaultEnabled &&
+                                target.key in shieldedKeys
+                            val tag = when {
+                                inVault -> "vault"
+                                target.key in shieldedKeys -> "shielded"
+                                else -> null
+                            }
+                            AppListRow(
+                                viewModel = viewModel,
+                                state = state,
+                                target = target,
+                                isShielded = target.key in shieldedKeys,
+                                shieldTag = tag,
+                                dimmed = inVault,
+                            )
                         }
                     }
-                } else {
-                    items(list, key = { it.key }) { target ->
-                        AppListRow(viewModel, state, target)
+                }
+
+                // Tactile Alphabet Scrubber Rail.
+                if (state.query.isBlank() && letters.size >= 4) {
+                    AlphabetScrubberRail(
+                        letters = letters,
+                        activeLetter = scrubbingLetter,
+                        onSelectLetter = { letter ->
+                            if (scrubbingLetter != letter) {
+                                scrubbingLetter = letter
+                                HapticCue.performTick(view)
+                                letterIndices[letter]?.let { idx ->
+                                    scope.launch { listState.scrollToItem(idx) }
+                                }
+                            }
+                        },
+                        onRelease = { scrubbingLetter = null },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(24.dp)
+                            .padding(vertical = LauncherSpace.sm),
+                    )
+                }
+
+                // Floating calm letter indicator while scrubbing.
+                this@Column.AnimatedVisibility(
+                    visible = scrubbingLetter != null,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 36.dp, top = LauncherSpace.sm),
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.surfaceElevated),
+                    ) {
+                        Text(
+                            text = scrubbingLetter.orEmpty(),
+                            style = LauncherType.editorialTitle.copy(fontSize = 20.sp),
+                            color = palette.primary,
+                        )
                     }
                 }
             }
@@ -218,6 +367,7 @@ fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(LauncherSpace.lg),
         ) {
+            QuietAction("Shield", onClick = { viewModel.openShield() })
             QuietAction("Settings", onClick = { viewModel.openSettings(Screen.APPS) })
             QuietAction("Refresh", onClick = { viewModel.refreshApps() })
         }
@@ -225,19 +375,133 @@ fun AppListScreen(viewModel: LauncherViewModel, state: UiState) {
     }
 }
 
-/**
- * The bucket a label files under, derived from the same normalisation the sort uses so
- * an accented name lands under its base letter exactly where it was ordered. Digits and
- * symbols share one bucket, which sorts first because they precede letters.
- */
+@Composable
+private fun QuarantineVaultCard(
+    apps: List<LaunchTarget>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    viewModel: LauncherViewModel,
+    state: UiState,
+) {
+    val palette = LauncherColors.current
+    DoubleBezelCard(accentBorder = true) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onToggle)
+                .padding(vertical = LauncherSpace.xs),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "Quarantine Vault · ${apps.size} shielded",
+                    style = LauncherType.body.copy(fontWeight = FontWeight.Medium),
+                    color = palette.primary,
+                )
+                SecondaryText(
+                    if (expanded) "Tap to tuck shielded apps back out of sight."
+                    else "Out of sight in Strict mode. Tap to view.",
+                )
+            }
+            Text(
+                text = if (expanded) "Hide" else "Open",
+                style = LauncherType.action,
+                color = palette.accent,
+            )
+        }
+        if (expanded) {
+            Spacer(Modifier.height(LauncherSpace.sm))
+            Hairline()
+            Spacer(Modifier.height(LauncherSpace.xs))
+            apps.forEach { target ->
+                val catTag = AddictionAppCatalog.categoryOf(target)?.tag ?: "shielded"
+                AppListRow(
+                    viewModel = viewModel,
+                    state = state,
+                    target = target,
+                    isShielded = true,
+                    shieldTag = catTag,
+                    dimmed = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphabetScrubberRail(
+    letters: List<String>,
+    activeLetter: String?,
+    onSelectLetter: (String) -> Unit,
+    onRelease: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LauncherColors.current
+    var railHeight by remember { mutableStateOf(1) }
+
+    fun letterAt(y: Float): String? {
+        if (letters.isEmpty() || railHeight <= 0) return null
+        val fraction = (y / railHeight.toFloat()).coerceIn(0f, 0.9999f)
+        val idx = (fraction * letters.size).toInt().coerceIn(0, letters.lastIndex)
+        return letters[idx]
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceEvenly,
+        modifier = modifier
+            .onSizeChanged { railHeight = it.height.coerceAtLeast(1) }
+            .pointerInput(letters) {
+                detectTapGestures(
+                    onPress = { offset ->
+                        letterAt(offset.y)?.let(onSelectLetter)
+                        tryAwaitRelease()
+                        onRelease()
+                    },
+                )
+            }
+            .pointerInput(letters) {
+                detectVerticalDragGestures(
+                    onDragStart = { offset -> letterAt(offset.y)?.let(onSelectLetter) },
+                    onVerticalDrag = { change, _ ->
+                        change.consume()
+                        letterAt(change.position.y)?.let(onSelectLetter)
+                    },
+                    onDragEnd = onRelease,
+                    onDragCancel = onRelease,
+                )
+            },
+    ) {
+        letters.forEach { letter ->
+            val selected = letter == activeLetter
+            Text(
+                text = letter,
+                style = LauncherType.section.copy(
+                    fontSize = 10.sp,
+                    letterSpacing = 0.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = if (selected) palette.accent else palette.secondary,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 internal fun letterOf(label: String): String {
     val first = AppQuery.normalize(label).firstOrNull() ?: return NON_LETTER_BUCKET
     return if (first.isLetter()) first.uppercaseChar().toString() else NON_LETTER_BUCKET
 }
 
-/** One row of the drawer. No separator: at this length a rule per row is texture. */
 @Composable
-private fun AppListRow(viewModel: LauncherViewModel, state: UiState, target: LaunchTarget) {
+private fun AppListRow(
+    viewModel: LauncherViewModel,
+    state: UiState,
+    target: LaunchTarget,
+    isShielded: Boolean = false,
+    shieldTag: String? = null,
+    dimmed: Boolean = false,
+) {
     val pinnedKeys = remember(state.settings.home) {
         state.settings.home.pages.flatMap { it.config.itemKeys }.toSet()
     }
@@ -256,16 +520,17 @@ private fun AppListRow(viewModel: LauncherViewModel, state: UiState, target: Lau
         onToggleFavourite = { viewModel.toggleFavourite(target.key) },
         onToggleHidden = { viewModel.toggleHidden(target.key) },
         usageWhisper = usageWhisper,
-        isGated = target.key in state.settings.distract,
+        isGated = isShielded || target.key in state.settings.distract,
         onToggleGate = {
             if (!state.settings.pauseEnabled) viewModel.setPauseEnabled(true)
-            viewModel.toggleDistract(target.key)
+            viewModel.toggleDistractGuarded(target.key)
         },
         showPinAction = true,
+        shieldTag = shieldTag,
+        dimmed = dimmed,
     )
 }
 
-/** Opaque, because a sticky header floats over the rows scrolling beneath it. */
 @Composable
 private fun LetterHeader(letter: String) {
     Box(
